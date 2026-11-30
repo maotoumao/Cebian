@@ -4,3 +4,6 @@ allowBuilds:
   msw: true
   protobufjs: true
   simple-git-hooks: true
+
+overrides:
+  publish-browser-extension: 6.1.1
