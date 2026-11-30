@@ -12,6 +12,7 @@ import { RecordButton } from '@/components/chat/RecordButton';
 import { MicButton } from '@/components/chat/MicButton';
 import { ContextUsageIndicator } from '@/components/chat/ContextUsageIndicator';
 import { QueuedMessages } from '@/components/chat/QueuedMessages';
+import { QuoteBlock } from '@/components/chat/QuoteBlock';
 import { useStorageItem } from '@/hooks/useStorageItem';
 import { providerCredentials, customProviders as customProvidersStorage, followUpDelivery, type FollowUpDelivery, type ThinkingLevel, type ModelIdentity } from '@/lib/persistence/storage';
 import type { ContextUsage, QueuedPromptView } from '@/lib/ipc/protocol';
@@ -26,7 +27,7 @@ import type { SlashPrompt } from '@/lib/ai-config/slash-prompt';
 import { vfs } from '@/lib/persistence/vfs';
 import { parseFrontmatter } from '@/lib/content/frontmatter';
 import { CEBIAN_PROMPTS_DIR } from '@/lib/persistence/vfs-paths';
-import { MAX_ATTACHMENT_COUNT, RECORDING_MIME, type Attachment } from '@/lib/agent/attachments';
+import { MAX_ATTACHMENT_COUNT, MAX_QUOTE_CHARS, RECORDING_MIME, type Attachment, type QuoteAttachment } from '@/lib/agent/attachments';
 import { useRecorder } from '@/hooks/useRecorder';
 import { useComposerAttachments } from '@/hooks/useComposerAttachments';
 import { useSpeechRecognition } from '@/hooks/useSpeechRecognition';
@@ -85,6 +86,15 @@ export interface ChatInputHandle {
   fill: (text: string) => void;
   /** 聊天页拖放区放下的文件；`folders` 是被排除的文件夹名，只用来提示。 */
   addFiles: (files: readonly File[], folders: readonly string[]) => void;
+  /** 划词「引用提问」送来的网页引用（#70）：加到附件里并聚焦输入框。发送中 / 取回排队消息中
+   *  不收（那一刻的附件要么随消息发出、要么马上被清空，或会占掉刚核过的名额），返回 false，
+   *  由调用方稍后再送。 */
+  addQuotes: (quotes: readonly QuoteAttachment[]) => boolean;
+}
+
+/** 同一来源的同一段文字算同一条引用（#70），输入框里只留一份。 */
+function isSameQuote(a: Attachment, b: Attachment): boolean {
+  return a.type === 'quote' && b.type === 'quote' && a.text === b.text && a.sourceUrl === b.sourceUrl;
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function ChatInput(
@@ -178,6 +188,18 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const {
     attachments, getAttachments, freeSlots, updateAttachments, ingestFiles, waitForIntake,
   } = useComposerAttachments({ supportsImage, isLocked: isComposerLocked });
+
+  // 引用块的 key：附件对象在输入框里一直是同一个引用，按对象身份发一个固定 id。删掉前面的
+  // 引用时，后面的（哪怕内容一模一样）不会接手它的展开状态
+  const quoteIdsRef = useRef(new WeakMap<Attachment, string>());
+  const quoteKey = (att: Attachment): string => {
+    let id = quoteIdsRef.current.get(att);
+    if (!id) {
+      id = crypto.randomUUID();
+      quoteIdsRef.current.set(att, id);
+    }
+    return id;
+  };
 
   const handleModelSelect = useCallback((provider: string, modelId: string) => {
     onModelChange({ provider, modelId });
@@ -618,6 +640,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       toast.warning(t('chat.composer.maxAttachments', [MAX_ATTACHMENT_COUNT]));
       return;
     }
+    // 取回期间不收新引用（见 addQuotes），否则可能占掉上面刚核过的名额
     editingQueuedRef.current = true;
     let result: QueueTakeResult;
     try {
@@ -640,7 +663,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       ? taken.attachments
       : taken.attachments.filter((a) => a.type !== 'image');
     if (restored.length < taken.attachments.length) toast.info(t('chat.composer.imageStripped'));
-    if (restored.length > 0) updateAttachments((prev) => [...prev, ...restored]);
+    // 取回的引用与草稿里已有的同一段不重复加
+    if (restored.length > 0) {
+      updateAttachments((prev) => [...prev, ...restored.filter((a) => !prev.some((p) => isSameQuote(p, a)))]);
+    }
     focusCaretAtEnd();
   };
 
@@ -875,14 +901,63 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     updateAttachments((prev) => prev.filter((_, i) => i !== index));
   };
 
+  // 引用按对象身份删：渲染时拿到的下标可能已过期（如换到不支持图片的模型，图片被自动移除），
+  // 按下标会删错另一段
+  const removeQuote = (att: Attachment) => {
+    if (isDispatchingRef.current) return;
+    updateAttachments((prev) => prev.filter((a) => a !== att));
+  };
+
   const addDroppedFiles = (files: readonly File[], folders: readonly string[]) => {
     if (isDispatchingRef.current) return;
     for (const name of folders) toast.error(t('errors.folderUnsupported', [name]));
     ingestFiles(files, 'upload');
   };
 
+  // 引用（#70）：同一来源的同一段文字只加一次；过长截断；占附件名额
+  const applyQuotes = (quotes: readonly QuoteAttachment[]) => {
+    let duplicated = 0;
+    let skipped = 0;
+    let truncated = false;
+    updateAttachments((prev) => {
+      const next = [...prev];
+      for (const q of quotes) {
+        let text = q.text.trim();
+        if (!text) continue;
+        const cut = text.length > MAX_QUOTE_CHARS;
+        if (cut) {
+          // 不切开代理对：截断点落在 emoji 中间会留下孤立的高位代理，部分 provider 直接 400
+          const end = /[\uD800-\uDBFF]/.test(text[MAX_QUOTE_CHARS - 1]) ? MAX_QUOTE_CHARS - 1 : MAX_QUOTE_CHARS;
+          text = `${text.slice(0, end)}…`;
+        }
+        const quote: QuoteAttachment = { ...q, text };
+        if (next.some((a) => isSameQuote(a, quote))) {
+          duplicated++;
+          continue;
+        }
+        // freeSlots() 按改动前的列表算，减去本批已经加进去的
+        if (freeSlots() - (next.length - prev.length) <= 0) {
+          skipped++;
+          continue;
+        }
+        next.push(quote);
+        if (cut) truncated = true;
+      }
+      return next.length === prev.length ? prev : next;
+    });
+    if (truncated) toast.warning(t('chat.composer.quoteTruncated', [MAX_QUOTE_CHARS]));
+    if (duplicated > 0) toast.info(t('chat.composer.quoteAlreadyAdded'));
+    if (skipped > 0) toast.warning(t('chat.composer.maxAttachments', [MAX_ATTACHMENT_COUNT]));
+    focusCaretAtEnd();
+  };
+  const addQuotes = (quotes: readonly QuoteAttachment[]): boolean => {
+    if (isDispatchingRef.current || editingQueuedRef.current) return false;
+    applyQuotes(quotes);
+    return true;
+  };
+
   // 不传依赖：addDroppedFiles 每次渲染都会换新，句柄跟着重建拿到最新闭包，重建一个小对象的开销可以忽略
-  useImperativeHandle(ref, () => ({ fill, addFiles: addDroppedFiles }));
+  useImperativeHandle(ref, () => ({ fill, addFiles: addDroppedFiles, addQuotes }));
 
   return (
     <footer className="px-4 py-4 border-t border-border bg-background relative" onKeyDown={handleFooterKeyDown}>
@@ -1001,14 +1076,17 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
             </Button>
           )}
 
-          {attachments.length > 0 && (
+          {/*
+            * 附件小标签（引用不在这一行，见输入框上方的 QuoteBlock 区）
+            */}
+          {attachments.some((a) => a.type !== 'quote') && (
             <>
               <Separator orientation="vertical" className="h-4! mx-1 bg-border" />
 
               {/* Attachment chips */}
               <div className="flex gap-1.5 flex-1 min-w-0 overflow-x-auto scrollbar-none items-center">
                 {attachments.map((att, i) => (
-                  att.type === 'image' ? (
+                  att.type === 'quote' ? null : att.type === 'image' ? (
                     // Image attachment: thumbnail + label badge
                     <Badge
                       key={i}
@@ -1104,6 +1182,26 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
             </>
           )}
         </div>
+
+        {/*
+          * 网页引用（#70）：用户在下面写自己的问题
+          */}
+        {attachments.some((a) => a.type === 'quote') && (
+          <div className="flex flex-col gap-1.5 px-3 pt-1 max-h-40 overflow-y-auto">
+            {attachments.map((att) =>
+              att.type === 'quote' ? (
+                <QuoteBlock
+                  key={quoteKey(att)}
+                  text={att.text}
+                  sourceUrl={att.sourceUrl}
+                  sourceTitle={att.sourceTitle}
+                  onRemove={() => removeQuote(att)}
+                  removeDisabled={isDispatching}
+                />
+              ) : null,
+            )}
+          </div>
+        )}
 
         {/* Textarea + slash prompt pill.
           * 标记绝对定位在首行左端，textarea 用 `text-indent` 给它让出首行的位置；

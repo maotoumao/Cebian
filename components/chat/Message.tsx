@@ -6,6 +6,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { CopyButton } from '@/components/common/CopyButton';
 import { MarkdownRenderer } from '@/components/common/MarkdownRenderer';
 import { MessageMetaRow, type MessageMetaProps } from '@/components/chat/MessageMetaRow';
+import { QuoteBlock } from '@/components/chat/QuoteBlock';
 import { extractUserText, extractUserAttachments, extractSlashPrompt } from '@/lib/agent/message-helpers';
 import { showDialog } from '@/lib/ui/dialog';
 import { RECORDING_MIME } from '@/lib/agent/attachments';
@@ -169,14 +170,28 @@ export function UserMessageBubble({
   const slashText = slashPrompt ? `/${slashPrompt.name}` : null;
   const bubbleText = slashText ? (text ? `${slashText} ${text}` : slashText) : text;
   const bubble = bubbleText ?? children;
-  // 一个字没打、也没挂提示词的空消息不渲染气泡框，免得留一个空壳。
-  const hasBubble = typeof bubble === 'string' ? bubble.length > 0 : bubble != null;
+  // 有没有正文可显示（用户打的字或挂的提示词）
+  const hasText = typeof bubble === 'string' ? bubble.length > 0 : bubble != null;
+  const quotes = attachments?.quotes ?? [];
+  // 气泡装正文和引用：两样都没有的空消息不渲染，免得留一个空壳；只有引用也要有气泡
+  const hasBubble = hasText || quotes.length > 0;
 
   return (
     <div className="self-end max-w-[95%] group/user">
       {hasBubble && (
-        <div className="bg-card border border-border px-4 py-3 rounded-2xl chat-text-body chat-font leading-relaxed w-fit ml-auto whitespace-pre-wrap break-all">
-          {bubble}
+        // max-w-full：引用的来源行不换行、长 URL 不降低最小宽度，没有上限时 w-fit 会撑破外层
+        <div className="bg-card border border-border px-4 py-3 rounded-2xl w-fit max-w-full ml-auto flex flex-col gap-2">
+          {/*
+            * 网页引用（#70）在气泡内、问题上方，与输入框里的结构一致
+            */}
+          {quotes.map((q, i) => (
+            <QuoteBlock key={`quote-${i}`} text={q.text} sourceUrl={q.sourceUrl} sourceTitle={q.sourceTitle} />
+          ))}
+          {hasText && (
+            <div className="chat-text-body chat-font leading-relaxed whitespace-pre-wrap break-all">
+              {bubble}
+            </div>
+          )}
         </div>
       )}
 
@@ -262,10 +277,10 @@ export function UserMessageBubble({
           <div className="flex items-center gap-1 opacity-0 pointer-events-none transition-opacity group-hover/user:opacity-100 group-hover/user:pointer-events-auto group-focus-within/user:opacity-100 group-focus-within/user:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto">
             {/*
               * 复制的就是气泡里显示的那段（含开头的 `/名字`），所见即所得。
-              * `hasBubble` 为真时它必然非空，空消息也就不会给出一个「复制了空字符串」
-              * 的假成功。
+              * `hasText` 为真时它必然非空，空消息（含只有引用的消息）也就不会给出一个
+              * 「复制了空字符串」的假成功。
               */}
-            {hasBubble && <CopyButton text={bubbleText ?? ''} />}
+            {hasText && <CopyButton text={bubbleText ?? ''} />}
             {onEdit && (
               <Tooltip>
                 <TooltipTrigger asChild>

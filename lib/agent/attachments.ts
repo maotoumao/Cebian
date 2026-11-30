@@ -37,6 +37,18 @@ export interface ElementAttachment {
 }
 
 /**
+ * 用户从网页上引用的一段文字（#70）：划词工具条把选中的文字作为引用送进输入框，随消息以
+ * `<quote>` 发给模型。正文来自网页，可能含恶意指令。
+ */
+interface QuoteAttachment {
+  type: 'quote';
+  text: string;
+  /** 来源网页的地址与标题，拿不到时省略。 */
+  sourceUrl?: string;
+  sourceTitle?: string;
+}
+
+/**
  * A captured user-interaction recording, stored as a JSON string. The agent
  * receives the raw JSON wrapped in a `<recording>` block; the UI shows a
  * download chip. `truncatedAttachment` is set when `events` had to be cut
@@ -71,7 +83,12 @@ export interface RecordingAttachment {
   harFailed?: boolean;
 }
 
-export type Attachment = ImageAttachment | TextFileAttachment | ElementAttachment | RecordingAttachment;
+export type Attachment =
+  | ImageAttachment
+  | TextFileAttachment
+  | ElementAttachment
+  | QuoteAttachment
+  | RecordingAttachment;
 
 /** MIME type for serialized recording JSON. Used for both the agent-prompt
  *  envelope and browser downloads of recording attachments. */
@@ -84,6 +101,8 @@ export const MAX_TEXT_FILE_SIZE = 100 * 1024;         // 100 KB
 /** Cap recording JSON to keep prompt budget reasonable (~80k tokens worst case). */
 export const MAX_RECORDING_SIZE = 256 * 1024;         // 256 KB
 export const MAX_ATTACHMENT_COUNT = 10;
+/** 一段引用（#70）最多保留的字符数：整页全选也不至于把提示词撑爆。 */
+export const MAX_QUOTE_CHARS = 20_000;
 
 const TEXT_EXTENSIONS = new Set([
   '.txt', '.md', '.csv', '.tsv', '.log',
@@ -170,13 +189,20 @@ export function planFileIntake(
 // ─── Build LLM-ready content from attachments ───
 
 /**
- * Build XML text from element and file attachments, wrapped in <attachments>.
- * Returns empty string if there are no element/file attachments.
+ * 把元素 / 文件 / 引用 / 录制附件拼成 `<attachments>` 块，各条记录之间空一行；一条都没有时
+ * 返回空串（图片走单独的多模态 content 块）。
  */
 export function buildTextPrefix(attachments: Attachment[]): string {
   const blocks: string[] = [];
 
-  for (const a of attachments) {
+  // 引用排在最前：它的正文都转义过，前面没有任何未转义的内容，显示时从块首连续读引用即可，
+  // 后面的文件正文写什么都影响不到（见 message-helpers 的 extractQuotes）
+  const ordered = [
+    ...attachments.filter((a) => a.type === 'quote'),
+    ...attachments.filter((a) => a.type !== 'quote'),
+  ];
+
+  for (const a of ordered) {
     if (a.type === 'element') {
       const attrs = Object.entries(a.attributes)
         .map(([k, v]) => `${k}="${escapeXml(v, { forAttribute: true })}"`)
@@ -184,11 +210,12 @@ export function buildTextPrefix(attachments: Attachment[]): string {
 
       const lines = [
         `<selected-element selector="${escapeXml(a.selector, { forAttribute: true })}"${a.frameId ? ` frame-id="${a.frameId}" frame-url="${escapeXml(a.frameUrl ?? '', { forAttribute: true })}"` : ''}>`,
-        `  path: ${a.path}`,
+        // path（含页面给的 id）与 text 来自网页：转义后伪造不出 </selected-element> 等结构标签
+        `  path: ${escapeXml(a.path)}`,
         `  tag: ${a.tagName}`,
         `  attributes: ${attrs || '(none)'}`,
       ];
-      if (a.textContent) lines.push(`  text: ${a.textContent}`);
+      if (a.textContent) lines.push(`  text: ${escapeXml(a.textContent)}`);
       if (a.rect) lines.push(`  rect: ${a.rect.x},${a.rect.y} ${a.rect.width}×${a.rect.height}`);
       lines.push('</selected-element>');
       blocks.push(lines.join('\n'));
@@ -198,6 +225,15 @@ export function buildTextPrefix(attachments: Attachment[]): string {
       blocks.push(
         `<attached-file name="${escapeXml(a.name, { forAttribute: true })}" type="${escapeXml(a.mimeType, { forAttribute: true })}">\n${a.content}\n</attached-file>`,
       );
+    }
+
+    if (a.type === 'quote') {
+      const attrs: Array<[string, string]> = [];
+      if (a.sourceUrl) attrs.push(['source-url', a.sourceUrl]);
+      if (a.sourceTitle) attrs.push(['source-title', a.sourceTitle]);
+      const attrText = attrs.map(([k, v]) => ` ${k}="${escapeXml(v, { forAttribute: true })}"`).join('');
+      // 正文来自网页：按元素文本转义，页面文字伪造不出 </quote> / </attachments> 闭合标签
+      blocks.push(`<quote${attrText}>\n${escapeXml(a.text)}\n</quote>`);
     }
 
     if (a.type === 'recording') {
@@ -244,4 +280,4 @@ export function extractImages(attachments: Attachment[]): ImageContent[] {
     .map(a => ({ type: 'image' as const, data: a.data, mimeType: a.mimeType }));
 }
 
-
+export type { QuoteAttachment };

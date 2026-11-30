@@ -8,7 +8,7 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Copy, Check, Sparkles, Languages, ScrollText, Wand2, GripVertical } from 'lucide-react';
+import { Copy, Check, Sparkles, Languages, ScrollText, Wand2, GripVertical, MessageSquareQuote } from 'lucide-react';
 import { useStorageItem } from '@/hooks/useStorageItem';
 import {
   pageActionsConfig,
@@ -18,6 +18,7 @@ import {
 } from '@/lib/persistence/storage';
 import { visibleToolbarActions } from '@/lib/page-actions/actions';
 import type { PageActionId } from '@/lib/page-actions/types';
+import { quoteToSidePanel } from '@/lib/page-actions/channel';
 import { matchesPageScope } from '@/lib/page-actions/match';
 import { t } from '@/lib/i18n';
 import { copyText } from './clipboard';
@@ -268,7 +269,7 @@ function ToolButton({
 }: {
   icon: React.ReactNode;
   label: string;
-  onClick: () => void;
+  onClick: (e: React.MouseEvent) => void;
 }) {
   const [hover, setHover] = useState(false);
   return (
@@ -323,6 +324,8 @@ export function SelectionToolbar() {
   const [computed, setComputed] = useState<Position | null>(null);
   const [dragPos, setDragPos] = useState<Position | null>(null);
   const [copied, setCopied] = useState(false);
+  // 「引用提问」点过后短暂显示对勾，和复制一样给个已送达的反馈
+  const [quoted, setQuoted] = useState(false);
   // 当前打开的结果卡（解释 / 翻译 / 总结）；非 null 时展示卡片、隐藏工具条。
   // text / context / lines 在点击时捕获，卡片独立于后续选区变化。
   const [action, setAction] = useState<{
@@ -336,11 +339,13 @@ export function SelectionToolbar() {
   // 拖拽 / 复制反馈的清理句柄：组件卸载（含拖拽中途）时统一收尾，避免残留监听 / 定时器。
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const quotedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(
     () => () => {
       dragCleanupRef.current?.();
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      if (quotedTimerRef.current) clearTimeout(quotedTimerRef.current);
     },
     [],
   );
@@ -428,6 +433,17 @@ export function SelectionToolbar() {
     });
   }, [anchor]);
 
+  // 引用提问（#70）：选中文字送进侧边栏输入框，用户在下面接着写问题
+  const handleQuote = useCallback((e: React.MouseEvent) => {
+    // 工具条在开放的 Shadow DOM 里，页面脚本能合成点击：只认用户真实的点击，免得页面把任意
+    // 文字塞进侧边栏草稿
+    if (!e.nativeEvent.isTrusted || !anchor) return;
+    quoteToSidePanel(anchor.text);
+    setQuoted(true);
+    if (quotedTimerRef.current) clearTimeout(quotedTimerRef.current);
+    quotedTimerRef.current = setTimeout(() => setQuoted(false), 1400);
+  }, [anchor]);
+
   const startAction = useCallback(
     (id: PageActionId, label: string) => {
       if (!anchor) return;
@@ -488,6 +504,11 @@ export function SelectionToolbar() {
         icon={copied ? <Check size={iconSize} /> : <Copy size={iconSize} />}
         label={copied ? t('common.copied') : t('common.copy')}
         onClick={handleCopy}
+      />
+      <ToolButton
+        icon={quoted ? <Check size={iconSize} /> : <MessageSquareQuote size={iconSize} />}
+        label={t('pageActions.toolbar.quote')}
+        onClick={handleQuote}
       />
       <div style={dividerStyle} />
       {actions.map((a) => (

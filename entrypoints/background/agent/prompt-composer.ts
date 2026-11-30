@@ -13,7 +13,7 @@ import { gatherPageContext } from './page-context';
 import { buildTextPrefix, type Attachment } from '@/lib/agent/attachments';
 import { scanSkillIndex, buildSkillsBlock } from '@/lib/ai-config/scanner';
 import { buildSlashPromptBlock, SLASH_PROMPT_ONLY_REQUEST, type SlashPrompt } from '@/lib/ai-config/slash-prompt';
-import { wrapUserRequest } from '@/lib/agent/prompt-envelope';
+import { REMINDER_INSTRUCTIONS_BLOCK, wrapUserRequest } from '@/lib/agent/prompt-envelope';
 import { MEMORY_INSTRUCTIONS, memoryLimitationLine } from '@/lib/memory/prompt';
 import { scanMemoryIndex, buildMemoriesBlock, buildUserProfileBlock } from '@/lib/memory/index-scan';
 
@@ -86,9 +86,11 @@ async function composeUserMessage(
   const parts: string[] = [];
 
   // ① Tool/behavior reminders (placeholder)
-  parts.push('<reminder-instructions>\n</reminder-instructions>');
+  parts.push(REMINDER_INSTRUCTIONS_BLOCK);
 
   // ② Attachments (elements + files; images go via multimodal content blocks)
+  // 附件块必须紧跟在 ① 之后：界面显示引用时只认这个位置（message-helpers 的 extractQuotes），
+  // 在两者之间插块的话引用会全部不显示。
   const attachmentBlock = buildTextPrefix(attachments);
   if (attachmentBlock) parts.push(attachmentBlock);
 

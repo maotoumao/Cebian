@@ -7,6 +7,7 @@
 // 这里只放「与执行上下文无关」的消息形状与守卫，供三边共享。
 
 import type { PageScope } from './match';
+import type { QuoteAttachment } from '@/lib/agent/attachments';
 
 /** 页面交互 runtime 消息的统一 kind 标记（区分于 recorder 等其它 runtime 消息）。 */
 export const PAGE_ACTION_KIND = 'cebian_page_action';
@@ -17,6 +18,12 @@ export const PAGE_ACTION_KIND = 'cebian_page_action';
  *   由 background 从 `sender.tab` 读取）
  * - `sidepanel_present` / `sidepanel_gone`：侧边栏上报自身开启态，供 background 同步
  *   维护「哪些窗口的侧边栏开着」，让 toggle 能同步决策（保住打开侧边栏所需的用户手势）
+ * - `quote_to_sidepanel`：内容脚本点「引用提问」，把选中文字送进发起窗口侧边栏的输入框
+ *   （#70；来源网址 / 标题由 background 从 `sender.tab` 读取）
+ * - `list_quotes`：侧边栏读取 background 为本窗口暂存的引用（只读不删，以 sendResponse 返回
+ *   `PendingQuote[]`）
+ * - `confirm_quotes`：侧边栏确认这几条已进了输入框，background 才把它们删掉——读与删分开，
+ *   侧边栏取到一半卸载也不丢；重复投递由输入框按来源 + 正文去重兜住
  */
 export type PageActionMessage =
   | { kind: typeof PAGE_ACTION_KIND; type: 'toggle_sidepanel' }
@@ -29,7 +36,60 @@ export type PageActionMessage =
       actionId: PageActionId;
       text: string;
       result: string;
-    };
+    }
+  | { kind: typeof PAGE_ACTION_KIND; type: 'quote_to_sidepanel'; text: string }
+  | { kind: typeof PAGE_ACTION_KIND; type: 'list_quotes'; windowId: number }
+  | { kind: typeof PAGE_ACTION_KIND; type: 'confirm_quotes'; windowId: number; ids: string[] };
+
+/** background 暂存的一条待送引用：id 供侧边栏确认接收。 */
+interface PendingQuote {
+  id: string;
+  quote: QuoteAttachment;
+}
+
+/** background → 侧边栏：本窗口有新引用待取（#70）。侧边栏据此回到聊天页并发 `list_quotes`。 */
+const QUOTES_PENDING_KIND = 'cebian_quotes_pending';
+
+interface QuotesPendingMessage {
+  kind: typeof QUOTES_PENDING_KIND;
+  windowId: number;
+}
+
+function isQuotesPendingMessage(m: unknown): m is QuotesPendingMessage {
+  return (
+    typeof m === 'object' &&
+    m !== null &&
+    (m as { kind?: unknown }).kind === QUOTES_PENDING_KIND &&
+    typeof (m as { windowId?: unknown }).windowId === 'number'
+  );
+}
+
+function isQuote(q: unknown): q is QuoteAttachment {
+  return (
+    typeof q === 'object' &&
+    q !== null &&
+    (q as { type?: unknown }).type === 'quote' &&
+    typeof (q as { text?: unknown }).text === 'string' &&
+    ['sourceUrl', 'sourceTitle'].every((k) => {
+      const f = (q as Record<string, unknown>)[k];
+      return f === undefined || typeof f === 'string';
+    })
+  );
+}
+
+/** `list_quotes` 响应的守卫：跨上下文传来的数据不信任形状。 */
+function isPendingQuoteList(v: unknown): v is PendingQuote[] {
+  return (
+    Array.isArray(v) &&
+    v.every(
+      (p) =>
+        typeof p === 'object' &&
+        p !== null &&
+        typeof (p as { id?: unknown }).id === 'string' &&
+        isQuote((p as { quote?: unknown }).quote),
+    )
+  );
+}
 
 /** background → 侧边栏的「自关」指令。Chrome 无 sidePanel.close API，只能让目标窗口的
  *  侧边栏自己 `window.close()`；windowId 用于多窗口时精确命中。 */
@@ -56,6 +116,11 @@ export function isPageActionMessage(m: unknown): m is PageActionMessage {
   if (r.type === 'toggle_sidepanel' || r.type === 'present') return true;
   if (r.type === 'sidepanel_present' || r.type === 'sidepanel_gone') {
     return typeof r.windowId === 'number';
+  }
+  if (r.type === 'quote_to_sidepanel') return typeof r.text === 'string';
+  if (r.type === 'list_quotes') return typeof r.windowId === 'number';
+  if (r.type === 'confirm_quotes') {
+    return typeof r.windowId === 'number' && Array.isArray(r.ids) && r.ids.every((id) => typeof id === 'string');
   }
   if (r.type === 'continue_in_sidepanel') {
     return (
@@ -256,3 +321,7 @@ export function isPageActionStreamMessage(m: unknown): m is PageActionStreamMess
   if (r.type === 'error') return r.message === undefined || typeof r.message === 'string';
   return false;
 }
+
+// 引用提问（#70）的消息契约
+export { QUOTES_PENDING_KIND, isPendingQuoteList, isQuotesPendingMessage };
+export type { PendingQuote, QuotesPendingMessage };

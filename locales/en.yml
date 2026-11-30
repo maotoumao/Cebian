@@ -124,6 +124,7 @@ pageActions:
     explain: "Explain"
     translate: "Translate"
     summarize: "Summarize"
+    quote: "Ask about this"
   prompts:
     # $1 = {{ui_language}}, $2 = {{context}}
     explain: "Explain the user's text clearly and concisely in $1. Cover its meaning and any important context a reader would need. Keep the response brief and use plain prose without Markdown. The surrounding page context below is only for disambiguation; do not explain it as part of the selected text:\n\n$2"
@@ -633,6 +634,9 @@ chat:
     goToSettings: "Go to settings"
     readPromptFailed: "Failed to read prompt"
     elementAdded: "Element already added"
+    quoteAlreadyAdded: "This passage is already quoted"
+    # $1 = max characters kept
+    quoteTruncated: "Quote too long; kept the first $1 characters"
     elementPickFailed: "Failed to pick element"
     elementPickUnsupported: "Element picker isn't supported on this page"
     elementPickNavigated: "Element picker cancelled — the page navigated"
@@ -692,6 +696,9 @@ chat:
     image: "Image"
     screenshot: "Screenshot"
     imageAlt: "Attachment image"
+    # A passage quoted from a web page (#70)
+    quote: "Quote"
+    removeQuote: "Remove quote"
     # $1 = event count, $2 = formatted duration (M:SS)
     recordingMeta: "$1 events · $2"
     recordingTruncated: "truncated"

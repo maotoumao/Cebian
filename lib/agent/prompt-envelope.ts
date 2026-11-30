@@ -1,5 +1,5 @@
 /**
- * 提示词信封的外层标签词汇表 + 剥离器。
+ * 提示词信封的外层标签词汇表、拼装与解析共用的信封块形状、剥离器。
  *
  * 发给模型的 user 消息是一组带标签的块拼出来的（见 background 的 `composeUserMessage`）。
  * 模型据这些标签判断「哪一段是什么、可信到什么程度」，所以**任何来自页面的字符串**在
@@ -58,6 +58,12 @@ export function stripEnvelopeTags(s: string): string {
     out = next;
   }
 }
+
+/**
+ * 信封开头的 reminder 块（目前是空占位）。拼装（prompt-composer）与界面解析引用
+ * （message-helpers 的 extractQuotes：附件块必须紧跟在它后面）共用这一份，免得两边漂移。
+ */
+export const REMINDER_INSTRUCTIONS_BLOCK = '<reminder-instructions>\n</reminder-instructions>';
 
 export const USER_REQUEST_OPEN = '<user-request>';
 export const USER_REQUEST_CLOSE = '</user-request>';

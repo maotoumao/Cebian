@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, matchPath, useNavigate, useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -19,6 +19,7 @@ import { t } from '@/lib/i18n';
 import { ChatPage } from './pages/chat';
 import { useSidePanelToggle } from './useSidePanelToggle';
 import { useSidePanelHandoff } from './useSidePanelHandoff';
+import { useReturnToChatOnQuote } from './useSidePanelQuotes';
 
 // Lazy-load Settings: pulls in CodeMirror, react-arborist, lightning-fs,
 // all provider/MCP forms, etc. — a large chunk that's only needed once
@@ -65,6 +66,18 @@ function App() {
     [navigate],
   );
   useSidePanelHandoff(goToSession);
+
+  // 划词「引用提问」（#70）送达本窗口时，若停在设置页等非聊天页，先回到最近的聊天页
+  //（引用由聊天页挂载时取走）。当前路径放进 ref，回调保持稳定，订阅不随路由切换重建。
+  // MemoryRouter 下 navigate 也随路径变，同样经 ref 读最新的。
+  const pathnameRef = useRef(location.pathname);
+  pathnameRef.current = location.pathname;
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  const returnToChat = useCallback(() => {
+    if (!pathnameRef.current.startsWith('/chat/')) navigateRef.current(lastChatPath, { replace: true });
+  }, []);
+  useReturnToChatOnQuote(returnToChat);
 
   // 记住最近访问过的聊天路由（/chat/new 或 /chat/:sessionId），供退出设置时回到原处。
   useEffect(() => {

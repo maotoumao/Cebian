@@ -15,7 +15,7 @@ import {
   type SessionSnapshot,
   type TurnSettings,
 } from '@/lib/ipc/protocol';
-import type { Attachment } from '@/lib/agent/attachments';
+import { buildTextPrefix, type Attachment } from '@/lib/agent/attachments';
 import type { FollowUpDelivery } from '@/lib/persistence/storage';
 import { buildSlashPromptBlock, type SlashPrompt } from '@/lib/ai-config/slash-prompt';
 import { wrapUserRequest } from '@/lib/agent/prompt-envelope';
@@ -585,9 +585,14 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
       // `<user-request>`，乐观态与广播态会解析出不同的结果。提示词块则在带了提示词时才包，
       // 否则只挂了提示词、没打字的那一轮会渲染成彻底空白（连气泡都没有），像消息发丢了。
       const request = wrapUserRequest(text.trim());
-      const optimisticText = slashPrompt
-        ? `${buildSlashPromptBlock(slashPrompt)}\n\n${request}`
-        : request;
+      // 引用按后台顺序放在最前：它显示在气泡上方，晚一拍出现会把问题往下顶。其余附件（文件正文
+      // 不转义、录制要等后台写盘）照旧等广播回来再显示；图片走下面的 content 块。
+      const attachmentBlock = buildTextPrefix((attachments ?? []).filter((a) => a.type === 'quote'));
+      const optimisticText = [
+        attachmentBlock,
+        slashPrompt ? buildSlashPromptBlock(slashPrompt) : '',
+        request,
+      ].filter(Boolean).join('\n\n');
       const content: any[] = [{ type: 'text' as const, text: optimisticText }];
       // Include image attachments in optimistic message for preview
       if (attachments) {

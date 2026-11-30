@@ -4,8 +4,13 @@ import {
   isBuiltinPageActionId,
   isPageActionId,
   newCustomPageActionId,
+  isPageActionMessage,
   isPageActionRequest,
   isPageActionStreamMessage,
+  isPendingQuoteList,
+  isQuotesPendingMessage,
+  PAGE_ACTION_KIND,
+  QUOTES_PENDING_KIND,
 } from '@/lib/page-actions/types';
 
 describe('isPageActionId — 内容脚本 → background 的 id 格式白名单', () => {
@@ -89,5 +94,36 @@ describe('isPageActionStreamMessage — done 的 transform 结局互斥', () => 
     expect(isPageActionStreamMessage({ type: 'done', transformed: 1 })).toBe(false);
     expect(isPageActionStreamMessage({ type: 'chunk' })).toBe(false);
     expect(isPageActionStreamMessage({ type: 'nope' })).toBe(false);
+  });
+});
+
+describe('引用提问（#70）的消息守卫', () => {
+  it('quote_to_sidepanel / list_quotes / confirm_quotes 只认合法字段', () => {
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'quote_to_sidepanel', text: 'x' })).toBe(true);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'quote_to_sidepanel', text: 1 })).toBe(false);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'list_quotes', windowId: 3 })).toBe(true);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'list_quotes', windowId: '3' })).toBe(false);
+    expect(isPageActionMessage({ kind: 'other', type: 'list_quotes', windowId: 3 })).toBe(false);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'confirm_quotes', windowId: 3, ids: ['a'] })).toBe(true);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'confirm_quotes', windowId: 3, ids: [1] })).toBe(false);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'confirm_quotes', windowId: 3 })).toBe(false);
+  });
+
+  it('「有新引用」通知要带数字 windowId', () => {
+    expect(isQuotesPendingMessage({ kind: QUOTES_PENDING_KIND, windowId: 1 })).toBe(true);
+    expect(isQuotesPendingMessage({ kind: QUOTES_PENDING_KIND })).toBe(false);
+    expect(isQuotesPendingMessage(null)).toBe(false);
+  });
+
+  it('list_quotes 响应：每项都得带 id 与引用形状，来源字段可缺省但不能是别的类型', () => {
+    const q = (quote: unknown, id: unknown = 'id-1') => ({ id, quote });
+    expect(isPendingQuoteList([])).toBe(true);
+    expect(isPendingQuoteList([q({ type: 'quote', text: 'a' }), q({ type: 'quote', text: 'b', sourceUrl: 'u', sourceTitle: 't' }, 'id-2')])).toBe(true);
+    expect(isPendingQuoteList([q({ type: 'quote', text: 'a' }, 7)])).toBe(false);
+    expect(isPendingQuoteList([q({ type: 'file', text: 'a' })])).toBe(false);
+    expect(isPendingQuoteList([q({ type: 'quote', text: 1 })])).toBe(false);
+    expect(isPendingQuoteList([q({ type: 'quote', text: 'a', sourceUrl: 42 })])).toBe(false);
+    expect(isPendingQuoteList([null])).toBe(false);
+    expect(isPendingQuoteList(q({ type: 'quote', text: 'a' }))).toBe(false);
   });
 });

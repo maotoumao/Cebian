@@ -15,11 +15,16 @@ import {
   isPageActionRequest,
   CLOSE_SIDEPANEL_KIND,
   PAGE_ACTION_PORT,
+  QUOTES_PENDING_KIND,
+  type PendingQuote,
+  type QuotesPendingMessage,
   type PageActionId,
   type PageActionRequest,
   type PageActionStreamMessage,
   type PageActionOutcome,
 } from './types';
+import { MAX_ATTACHMENT_COUNT, type QuoteAttachment } from '@/lib/agent/attachments';
+import { isExtensionPageSender } from '@/lib/ipc/sender';
 
 /**
  * 执行一次划词动作的流式 LLM 调用。由 background 注入（它耦合 resolveProviderApiKey 等
@@ -133,6 +138,33 @@ function handlePageActionPort(
   });
 }
 
+// ─── 引用提问（#70） ───
+
+/**
+ * 各窗口待送进侧边栏输入框的引用。background 是唯一写者：内容脚本送来就追加，侧边栏
+ * `list_quotes` 只读、加进输入框后再 `confirm_quotes` 删——不放进 storage 由两边各自读改写，
+ * 免得连续引用时互相覆盖；读删分开，侧边栏读到一半卸载也不丢。
+ * 只在内存里：侧边栏收到通知、或刚打开挂载时立刻来取，等不到 SW 回收。
+ */
+const pendingQuotes = new Map<number, PendingQuote[]>();
+
+/** 暂存一段引用并通知该窗口的侧边栏来取（侧边栏还没挂载时通知落空，挂载后会主动来取）。 */
+function enqueueQuote(windowId: number, quote: QuoteAttachment): void {
+  const list = pendingQuotes.get(windowId) ?? [];
+  // 侧边栏迟迟不来取时不无限堆积：超出附件上限的旧引用先丢
+  pendingQuotes.set(windowId, [...list, { id: crypto.randomUUID(), quote }].slice(-MAX_ATTACHMENT_COUNT));
+  void browser.runtime
+    .sendMessage({ kind: QUOTES_PENDING_KIND, windowId } satisfies QuotesPendingMessage)
+    .catch(() => {});
+}
+
+/** 删掉侧边栏确认已接收的那几条。 */
+function removeConfirmedQuotes(windowId: number, ids: readonly string[]): void {
+  const left = (pendingQuotes.get(windowId) ?? []).filter((p) => !ids.includes(p.id));
+  if (left.length > 0) pendingQuotes.set(windowId, left);
+  else pendingQuotes.delete(windowId);
+}
+
 /** 防重复注册的一次性守卫（setupPageActions 应每个 background 上下文只调一次）。 */
 let pageActionsSetup = false;
 
@@ -145,7 +177,7 @@ export function setupPageActions(handlers: PageActionHandlers): void {
   browser.runtime.onConnect.addListener((port) => {
     if (port.name === PAGE_ACTION_PORT) handlePageActionPort(port, handlers.runStream);
   });
-  browser.runtime.onMessage.addListener((msg, sender) => {
+  browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!isPageActionMessage(msg)) return;
     switch (msg.type) {
       case 'toggle_sidepanel': {
@@ -177,13 +209,50 @@ export function setupPageActions(handlers: PageActionHandlers): void {
         }
         break;
       }
+      case 'quote_to_sidepanel': {
+        const tab = sender.tab;
+        const windowId = tab?.windowId;
+        const text = msg.text.trim();
+        if (typeof windowId === 'number' && windowId >= 0 && text) {
+          // 同步开面板保住用户手势（已开着时是空操作；写法同 continue_in_sidepanel）。面板确实
+          // 打开了才暂存引用——没打开就不留，免得以后手动打开时冒出一段早先的引用。侧边栏挂载时
+          // 会主动来取，已开着的收到通知来取。
+          openPanelWindows.add(windowId);
+          const quote: QuoteAttachment = {
+            type: 'quote',
+            text,
+            ...(tab?.url ? { sourceUrl: tab.url } : {}),
+            ...(tab?.title ? { sourceTitle: tab.title } : {}),
+          };
+          chrome.sidePanel
+            .open({ windowId })
+            .then(
+              () => enqueueQuote(windowId, quote),
+              (err) => {
+                openPanelWindows.delete(windowId);
+                console.warn('[page-actions] open for quote failed:', err);
+              },
+            )
+            .catch((err) => console.warn('[page-actions] enqueue quote failed:', err));
+        }
+        break;
+      }
+      // 读与确认都只接受扩展自身页面（侧边栏）：内容脚本既读不到、也删不掉暂存的引用
+      case 'list_quotes': {
+        sendResponse(isExtensionPageSender(sender) ? [...(pendingQuotes.get(msg.windowId) ?? [])] : []);
+        break;
+      }
+      case 'confirm_quotes': {
+        if (isExtensionPageSender(sender)) removeConfirmedQuotes(msg.windowId, msg.ids);
+        break;
+      }
       case 'present': {
         const tabId = sender.tab?.id;
         if (typeof tabId === 'number') handlers.onContentPresent(tabId);
         break;
       }
     }
-    // 不发送异步响应
+    // 不发送异步响应（list_quotes 已在上面同步 sendResponse）
     return undefined;
   });
 }

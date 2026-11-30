@@ -119,6 +119,7 @@ pageActions:
     explain: "解释"
     translate: "翻译"
     summarize: "总结"
+    quote: "引用提问"
   prompts:
     # $1 = {{ui_language}}，$2 = {{context}}
     explain: "用$1清晰、简洁地解释用户提供的文本，说明其含义以及读者需要了解的重要背景。回答应简短，使用纯文本，不使用 Markdown。以下页面上下文仅用于消歧，不要把它当作选中文本的一部分进行解释：\n\n$2"
@@ -628,6 +629,9 @@ chat:
     goToSettings: "前往设置"
     readPromptFailed: "读取 Prompt 失败"
     elementAdded: "该元素已添加"
+    quoteAlreadyAdded: "这段文字已经引用过了"
+    # $1 = 保留的最大字符数
+    quoteTruncated: "引用过长，只保留了前 $1 个字符"
     elementPickFailed: "元素选择失败"
     elementPickUnsupported: "当前页面不支持元素选取"
     elementPickNavigated: "页面已跳转，元素选取已取消"
@@ -687,6 +691,9 @@ chat:
     image: "图片"
     screenshot: "截图"
     imageAlt: "附件图片"
+    # 从网页引用的一段文字（#70）
+    quote: "引用"
+    removeQuote: "移除引用"
     # $1 = 事件数量, $2 = 时长 (M:SS)
     recordingMeta: "$1 个事件 · $2"
     recordingTruncated: "已截断"

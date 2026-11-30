@@ -191,6 +191,7 @@ export async function materializeHandoff(
   const now = Date.now();
   const userMsg: UserMessage = {
     role: 'user',
+    // 原文存成字符串 content：界面只从数组形式的信封里读引用，页面文字伪装不出引用（#70）
     content: req.text,
     timestamp: now,
   };

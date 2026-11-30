@@ -119,6 +119,7 @@ pageActions:
     explain: "解釋"
     translate: "翻譯"
     summarize: "總結"
+    quote: "引用提問"
   prompts:
     # $1 = {{ui_language}}，$2 = {{context}}
     explain: "用$1清楚、簡潔地解釋使用者提供的文字，說明其含義以及讀者需要瞭解的重要背景。回覆應簡短，使用純文字，不使用 Markdown。以下頁面上下文僅用於釐清語意，不要把它當作選取文字的一部分進行解釋：\n\n$2"
@@ -628,6 +629,9 @@ chat:
     goToSettings: "前往設定"
     readPromptFailed: "讀取 Prompt 失敗"
     elementAdded: "此元素已新增"
+    quoteAlreadyAdded: "這段文字已經引用過了"
+    # $1 = 保留的最大字元數
+    quoteTruncated: "引用過長，只保留了前 $1 個字元"
     elementPickFailed: "元素選擇失敗"
     elementPickUnsupported: "當前頁面不支援元素選取"
     elementPickNavigated: "頁面已跳轉，元素選取已取消"
@@ -687,6 +691,9 @@ chat:
     image: "圖片"
     screenshot: "螢幕截圖"
     imageAlt: "附件圖片"
+    # 從網頁引用的一段文字（#70）
+    quote: "引用"
+    removeQuote: "移除引用"
     # $1 = 事件數量, $2 = 時長 (M:SS)
     recordingMeta: "$1 個事件 · $2"
     recordingTruncated: "已截斷"

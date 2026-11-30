@@ -7,12 +7,16 @@ import {
   PAGE_ACTION_PORT,
   isCloseSidePanelMessage,
   isPageActionStreamMessage,
+  isPendingQuoteList,
+  isQuotesPendingMessage,
   isSuppressMessage,
   type PageActionId,
   type PageActionOutcome,
   type PageActionMessage,
   type PageActionRequest,
+  type PendingQuote,
 } from './types';
+import { MAX_QUOTE_CHARS } from '@/lib/agent/attachments';
 
 function post(msg: PageActionMessage): void {
   // 一次性 fire-and-forget；background 可能未就绪 / 无接收者时静默忽略。
@@ -51,6 +55,43 @@ export function continueInSidePanel(
   result: string,
 ): void {
   post({ kind: PAGE_ACTION_KIND, type: 'continue_in_sidepanel', actionId, text, result });
+}
+
+/** 内容脚本：点「引用提问」，把选中文字送进当前窗口侧边栏的输入框（#70）。 */
+function quoteToSidePanel(text: string): void {
+  // 整页全选这类超长选区先在这里截掉，末尾补一个「…」：它让长度仍超上限（输入框据此提示截断、
+  // 按码点安全地截到上限），又不是空白，不会被后面的 trim 吃掉
+  const trimmed = text.trim();
+  const payload = trimmed.length > MAX_QUOTE_CHARS ? `${trimmed.slice(0, MAX_QUOTE_CHARS)}…` : trimmed;
+  post({ kind: PAGE_ACTION_KIND, type: 'quote_to_sidepanel', text: payload });
+}
+
+/** 侧边栏：读取 background 为本窗口暂存的引用（只读不删）。background 不在 / 响应不合法时返回空列表。 */
+async function listPendingQuotes(windowId: number): Promise<PendingQuote[]> {
+  try {
+    const res: unknown = await browser.runtime.sendMessage({
+      kind: PAGE_ACTION_KIND,
+      type: 'list_quotes',
+      windowId,
+    } satisfies PageActionMessage);
+    return isPendingQuoteList(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 侧边栏：确认这几条引用已进了输入框，background 随即删掉它们。 */
+function confirmQuotes(windowId: number, ids: string[]): void {
+  post({ kind: PAGE_ACTION_KIND, type: 'confirm_quotes', windowId, ids });
+}
+
+/** 侧边栏：订阅「本窗口有新引用待取」（仅命中自身 windowId 时回调）。返回退订函数。 */
+function subscribeQuotesPending(selfWindowId: number, onPending: () => void): () => void {
+  const listener = (m: unknown): void => {
+    if (isQuotesPendingMessage(m) && m.windowId === selfWindowId) onPending();
+  };
+  browser.runtime.onMessage.addListener(listener);
+  return () => browser.runtime.onMessage.removeListener(listener);
 }
 
 /** 内容脚本：订阅 background 的「抑制 UI」开关（录制进行中）。返回退订函数。 */
@@ -124,3 +165,6 @@ export function runPageAction(
     }
   };
 }
+
+// 引用提问（#70）：内容脚本送引用、侧边栏读取 / 确认 / 订阅
+export { confirmQuotes, listPendingQuotes, quoteToSidePanel, subscribeQuotesPending };

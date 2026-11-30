@@ -22,9 +22,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - 新增模型：Claude Fable 5.2（Anthropic、GitHub Copilot、OpenRouter、Vercel AI Gateway），GPT-6.2 Astra 与 GPT-6.2 Sol（OpenAI、OpenAI Codex、GitHub Copilot、OpenRouter、Vercel AI Gateway），Gemini 4 Carbon / Hydrogen / Neon（Google、GitHub Copilot、OpenRouter、Vercel AI Gateway），GitHub Copilot 的 MAI Code 2 与 MAI Code 2 Flash，OpenAI 的 GPT-6 Cyber，Kimi K3.1 Pro（Fireworks、Hugging Face、Together），Qwen4 Max（OpenRouter、Vercel AI Gateway）；其余提供商的内置模型列表也同步到了最新
 - 新增 OpenCode Go 提供商：在「设置 → AI 提供商」填入 API Key 即可使用，每个对话带着自己的会话标识，OpenCode 能按对话路由并复用缓存。之前用自定义提供商接入、遇到 `MissingSessionID` 报错的，可以改用它 ([#105](https://github.com/maotoumao/Cebian/issues/105))
+- 划词工具条新增「引用提问」：在网页上选中文字后点它，侧边栏会自动打开，选中的文字作为引用出现在输入框上方，你在下面接着写问题即可；引用随消息发给模型，并显示在已发送消息的气泡里，带上来源网页 ([#70](https://github.com/maotoumao/Cebian/issues/70))
 
 - Added models: Claude Fable 5.2 (Anthropic, GitHub Copilot, OpenRouter, Vercel AI Gateway), GPT-6.2 Astra and GPT-6.2 Sol (OpenAI, OpenAI Codex, GitHub Copilot, OpenRouter, Vercel AI Gateway), Gemini 4 Carbon / Hydrogen / Neon (Google, GitHub Copilot, OpenRouter, Vercel AI Gateway), MAI Code 2 and MAI Code 2 Flash on GitHub Copilot, GPT-6 Cyber on OpenAI, Kimi K3.1 Pro (Fireworks, Hugging Face, Together), and Qwen4 Max (OpenRouter, Vercel AI Gateway); the built-in model lists of the other providers are refreshed too
 - Added the OpenCode Go provider: enter your API key under "Settings → AI providers" to use it. Each chat sends its own session ID, so OpenCode can route it and reuse its prompt cache. If you added it as a custom provider and hit `MissingSessionID` errors, switch to this provider ([#105](https://github.com/maotoumao/Cebian/issues/105))
+- Added "Ask about this" to the selection toolbar: select text on a web page and click it to open the side panel with the selection quoted above the input box, then type your question below. The quote is sent to the model with your message and shown, with its source page, inside the sent message bubble ([#70](https://github.com/maotoumao/Cebian/issues/70))
 
 ### 变更 / Changed
 

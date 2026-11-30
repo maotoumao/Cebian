@@ -10,8 +10,9 @@ import type {
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { unescapeXml } from '@/lib/utils';
 import { SLASH_PROMPT_ONLY_REQUEST } from '@/lib/ai-config/slash-prompt';
-import { USER_REQUEST_CLOSE, USER_REQUEST_OPEN, wrapUserRequest } from '@/lib/agent/prompt-envelope';
+import { REMINDER_INSTRUCTIONS_BLOCK, USER_REQUEST_CLOSE, USER_REQUEST_OPEN, wrapUserRequest } from '@/lib/agent/prompt-envelope';
 import type { NetworkCaptureState } from '@/lib/recorder/network-types';
+import type { QuoteAttachment } from '@/lib/agent/attachments';
 
 // ─── Parsed attachment metadata for UI display ───
 
@@ -19,8 +20,12 @@ export interface ParsedUserAttachments {
   images: { data: string; mimeType: string }[];
   elements: { selector: string }[];
   files: { name: string; type: string }[];
+  quotes: ParsedQuote[];
   recordings: ParsedRecording[];
 }
+
+/** 用户消息里一段 `<quote>` 引用（#70），字段同 QuoteAttachment。 */
+type ParsedQuote = Omit<QuoteAttachment, 'type'>;
 
 /** 用户消息里一个 `<recording>` 的元数据（从信封属性解析）。 */
 export interface ParsedRecording {
@@ -155,6 +160,14 @@ const FILE_RE = /<attached-file\s+name="([^"]*)"\s+type="([^"]*)">/g;
 // 属性值里的 `"` 已转义、`>` 没有转义，所以按「名="值"」逐个匹配，而不是找第一个 `>`。
 const RECORDING_RE = /<recording((?:\s+[\w-]+="[^"]*")+)\s*>\n([\s\S]*?)\n<\/recording>/g;
 const ATTRIBUTE_RE = /([\w-]+)="([^"]*)"/g;
+// 引用（#70）只从信封里固定位置的附件块读：紧跟在开头 reminder 块之后（乐观消息没有 reminder 块，
+// 就在消息开头）的 `<attachments>`，用户敲进请求里的同名标签不算。buildTextPrefix 把引用排在块首、
+// 正文已转义，所以从块首连续读引用记录，遇到第一条别的记录就停——后面的文件正文不转义，写什么都
+// 影响不到引用。
+const ATTACHMENTS_OPEN = '<attachments>\n';
+const REMINDER_PREFIX = `${REMINDER_INSTRUCTIONS_BLOCK}\n\n`;
+const QUOTE_RECORD_RE = /^<quote((?:\s+[\w-]+="[^"]*")*)>\n([^<]*)\n<\/quote>$/;
+const QUOTE_CLOSE = '\n</quote>';
 const ATTACHMENTS_BLOCK_RE = /<attachments>([\s\S]*?)<\/attachments>/;
 
 // 网络录制状态的全集：用 Record 列出，新增状态时这里不补就编译不过
@@ -164,9 +177,51 @@ function isNetworkState(value: string | undefined): value is NetworkCaptureState
   return value !== undefined && Object.hasOwn(NETWORK_STATES, value);
 }
 
+/**
+ * 读出信封附件块开头的那几条引用（规则见 ATTACHMENTS_OPEN 上方的说明）。
+ *
+ * 只认数组形式的 content：后台拼的信封（直发 / steer / agent.prompt）和 UI 的乐观消息都是
+ * `[{ type: 'text', … }]`，编辑也保持这个形状；字符串 content 只有「在侧边栏继续」固化的
+ * 页面原文（新旧都是），页面文字再怎么伪装成信封也读不出引用。
+ */
+function extractQuotes(msg: Message): ParsedQuote[] {
+  if (!Array.isArray(msg.content)) return [];
+  const raw = getRawUserText(msg);
+  const quotes: ParsedQuote[] = [];
+  if (!matchUserRequest(raw)) return quotes;
+  let pos = raw.startsWith(REMINDER_PREFIX) ? REMINDER_PREFIX.length : 0;
+  if (!raw.startsWith(ATTACHMENTS_OPEN, pos)) return quotes;
+  pos += ATTACHMENTS_OPEN.length;
+  // 带录制时块首是一段结构说明注释（系统写的常量），跳过
+  if (raw.startsWith('<!--', pos)) {
+    const end = raw.indexOf('-->', pos);
+    if (end < 0) return quotes;
+    pos = end + 3;
+  }
+  for (;;) {
+    while (raw[pos] === '\n') pos++;
+    if (!raw.startsWith('<quote', pos)) break;
+    const closeAt = raw.indexOf(QUOTE_CLOSE, pos);
+    if (closeAt < 0) break;
+    const next = closeAt + QUOTE_CLOSE.length;
+    const m = raw.slice(pos, next).match(QUOTE_RECORD_RE);
+    if (!m) break;
+    const attrs = new Map([...m[1].matchAll(ATTRIBUTE_RE)].map(([, key, value]) => [key, unescapeXml(value)]));
+    const sourceUrl = attrs.get('source-url');
+    const sourceTitle = attrs.get('source-title');
+    quotes.push({
+      text: unescapeXml(m[2]),
+      ...(sourceUrl ? { sourceUrl } : {}),
+      ...(sourceTitle ? { sourceTitle } : {}),
+    });
+    pos = next;
+  }
+  return quotes;
+}
+
 /** Extract attachment metadata from a user message for display in the chat bubble. */
 export function extractUserAttachments(msg: Message): ParsedUserAttachments {
-  const result: ParsedUserAttachments = { images: [], elements: [], files: [], recordings: [] };
+  const result: ParsedUserAttachments = { images: [], elements: [], files: [], quotes: [], recordings: [] };
   if (msg.role !== 'user') return result;
 
   // Extract images from content blocks
@@ -192,6 +247,7 @@ export function extractUserAttachments(msg: Message): ParsedUserAttachments {
       type: unescapeXml(m[2]),
     });
   }
+  result.quotes = extractQuotes(msg);
   for (const m of attachBlock.matchAll(RECORDING_RE)) {
     const attrs = new Map([...m[1].matchAll(ATTRIBUTE_RE)].map(([, key, value]) => [key, unescapeXml(value)]));
     const count = (key: string) => (attrs.has(key) ? Number(attrs.get(key)) : undefined);

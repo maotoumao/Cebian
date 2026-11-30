@@ -42,10 +42,11 @@ import { useFileDropZone, type FileDrop } from '@/hooks/useFileDropZone';
 import { useStorageItem } from '@/hooks/useStorageItem';
 import { lastSelectedModel, lastSelectedThinkingLevel as thinkingLevelStorage, providerCredentials, customProviders, type FollowUpDelivery, type ModelIdentity, type ThinkingLevel } from '@/lib/persistence/storage';
 import { hasUsableModel } from '@/lib/providers/usable-models';
-import type { Attachment } from '@/lib/agent/attachments';
+import type { Attachment, QuoteAttachment } from '@/lib/agent/attachments';
 import type { SlashPrompt } from '@/lib/ai-config/slash-prompt';
 import type { SessionSnapshot } from '@/lib/ipc/protocol';
 import { t } from '@/lib/i18n';
+import { useIncomingQuotes } from '../../useSidePanelQuotes';
 
 /**
  * 交互式工具（如 ask_user）被用户取消时，结果的 `details` 带 `cancelled: true`。
@@ -120,6 +121,12 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
     inputRef.current?.addFiles(files, folders);
   }, []);
   const fileDrop = useFileDropZone({ enabled: !composerDispatching, onDrop: handleFileDrop });
+
+  // 划词「引用提问」（#70）送来的网页引用：交给输入框，用户在下面写问题
+  const handleIncomingQuotes = useCallback((quotes: QuoteAttachment[]) => {
+    return inputRef.current?.addQuotes(quotes) ?? false;
+  }, []);
+  useIncomingQuotes(handleIncomingQuotes);
 
   // ─── Agent port (all agent/session logic via background) ───
   const {
