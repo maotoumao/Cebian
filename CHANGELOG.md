@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.8.4 - 2026-11-30
+
 ### 新增 / Added
 
 - 新增模型：Claude Fable 5.2（Anthropic、GitHub Copilot、OpenRouter、Vercel AI Gateway），GPT-6.2 Astra 与 GPT-6.2 Sol（OpenAI、OpenAI Codex、GitHub Copilot、OpenRouter、Vercel AI Gateway），Gemini 4 Carbon / Hydrogen / Neon（Google、GitHub Copilot、OpenRouter、Vercel AI Gateway），GitHub Copilot 的 MAI Code 2 与 MAI Code 2 Flash，OpenAI 的 GPT-6 Cyber，Kimi K3.1 Pro（Fireworks、Hugging Face、Together），Qwen4 Max（Fireworks、OpenRouter、Together、Vercel AI Gateway），Inkling 2 Mini（Fireworks、Hugging Face、OpenRouter、Vercel AI Gateway）与 Inkling 2 Small（Fireworks、Hugging Face、OpenRouter、Together、Vercel AI Gateway），zAI 的 GLM-5.4，OpenAI 的 GPT-6 Astra / GPT-6.1 Sol / GPT-6.2 Astra / GPT-6.2 Sol 医疗版（Healthcare），Ant Ling 的 Ling 3.0 Tiny / Flash / Flash VL、Ling 3.1 Flash 与 Ling 3.2 Flash（思考只有「关闭 / 高」两档）；其余提供商的内置模型列表也同步到了最新
