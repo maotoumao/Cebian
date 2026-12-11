@@ -115,13 +115,13 @@ export const screenshotTool: AgentTool<typeof ScreenshotParameters> = {
       // agent can translate screenshot pixels (= CSS × dpr) back to CSS-pixel
       // coordinates before passing them to `interact`. Also reused as the DPR
       // source for the `clip` path instead of a separate round-trip.
-      const viewport = await executeInTabWithArgs(tabId, getViewportInfo, []);
+      const viewport = await executeInTabWithArgs(tabId, getViewportInfo, [], { signal });
 
       // Determine crop region
       let crop: { x: number; y: number; width: number; height: number; dpr: number } | null = null;
 
       if (params.selector) {
-        const rect = await executeInTabWithArgs(tabId, getElementRect, [params.selector]);
+        const rect = await executeInTabWithArgs(tabId, getElementRect, [params.selector], { signal });
         if (!rect) {
           throw new Error(`Element not found: ${params.selector}`);
         }
@@ -187,7 +187,12 @@ export const screenshotTool: AgentTool<typeof ScreenshotParameters> = {
     } finally {
       // Restore the previous tab if we swapped
       if (previousTabId != null) {
-        try { await chrome.tabs.update(previousTabId, { active: true }); } catch { /* tab may have been closed */ }
+        try {
+          // 页面卡住时要等到超时才走到这里；期间用户可能已手动切到别的标签页，
+          // 只有目标页仍是激活页（即仍是我们切过去的状态）才切回，不覆盖用户的选择
+          const target = await chrome.tabs.get(tabId);
+          if (target.active) await chrome.tabs.update(previousTabId, { active: true });
+        } catch { /* tab may have been closed */ }
       }
     }
   },

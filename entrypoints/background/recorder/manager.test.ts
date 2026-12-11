@@ -186,6 +186,102 @@ describe('recorder 的录制选项与网络采集', () => {
     expect(order).toEqual(['detach', 'attach']);
   });
 
+  it('拆除一直不结束（页面被弹窗卡住）：定稿最多等 2 秒就投递成品，下一轮仍等真正拆完才注入', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let finishDetach!: () => void;
+    const order: string[] = [];
+    const h = {
+      attach: vi.fn(async () => { order.push('attach'); }),
+      detach: vi.fn(() => new Promise<void>((resolve) => {
+        finishDetach = () => { order.push('detach'); resolve(); };
+      })),
+    };
+    recorder.setAttachHooks(h);
+    const delivered = vi.fn();
+    recorder.onRecordingFinished(delivered);
+    await start();
+    order.length = 0;
+
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const stopping = recorder.stop().finally(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const session = await stopping;
+      expect(session).not.toBeNull();
+      expect(delivered).toHaveBeenCalledTimes(1);
+
+      // 拆除还没结束：新一轮不能抢先注入（否则迟到的停止函数会把新脚本关掉）
+      const starting = start();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(order).toEqual([]);
+      finishDetach();
+      await vi.advanceTimersByTimeAsync(0);
+      await starting;
+      expect(order).toEqual(['detach', 'attach']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('某个标签页的拆除一直不结束：新一轮在别的标签页照常注入，不被它拖住', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const finishers = new Map<number, () => void>();
+    const h = {
+      attach: vi.fn(async () => {}),
+      detach: vi.fn((tabId: number) => new Promise<void>((resolve) => { finishers.set(tabId, resolve); })),
+    };
+    recorder.setAttachHooks(h);
+    await start();
+    vi.useFakeTimers();
+    try {
+      const stopping = recorder.stop();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await stopping;
+      h.attach.mockClear();
+
+      // 第二轮在窗口 20（激活的是标签页 4）：不等标签页 1 的拆除
+      const starting = recorder.start({ port: {} as chrome.runtime.Port, instanceId: 'ui', initialWindowId: 20 });
+      await vi.advanceTimersByTimeAsync(0);
+      await starting;
+      expect(h.attach).toHaveBeenCalledWith(4, expect.any(Number));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('跨窗口切换的拆除卡住后定稿：切换状态不带进下一轮，下一轮的标签页切换照常跟上', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const h = {
+      attach: vi.fn(async () => {}),
+      // 只有标签页 1 的拆除卡住（模拟它被弹窗卡住）
+      detach: vi.fn((tabId: number) => (tabId === 1 ? new Promise<void>(() => {}) : Promise.resolve())),
+    };
+    recorder.setAttachHooks(h);
+    await start();
+    // 第一轮：焦点切到窗口 20，开始拆标签页 1（卡住）
+    events.onFocusChanged.emit(20);
+    await vi.waitFor(() => expect(h.detach).toHaveBeenCalledWith(1));
+    vi.useFakeTimers();
+    try {
+      const stopping = recorder.stop();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await stopping;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 第二轮在窗口 20：从标签页 4 换到 5，要跟过去
+    await recorder.start({ port: {} as chrome.runtime.Port, instanceId: 'ui', initialWindowId: 20 });
+    expect(h.attach).toHaveBeenLastCalledWith(4, expect.any(Number));
+    tabs.find((t) => t.id === 4)!.active = false;
+    tabs.find((t) => t.id === 5)!.active = true;
+    events.onActivated.emit({ tabId: 5, windowId: 20 });
+    await vi.waitFor(() => expect(h.attach).toHaveBeenLastCalledWith(5, expect.any(Number)));
+  });
+
   it('同一窗口里连续切换标签页：先发出的查询晚回来也作废，以最后一次切换为准', async () => {
     const h = hooks();
     recorder.setAttachHooks(h);

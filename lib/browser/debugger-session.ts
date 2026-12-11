@@ -166,10 +166,14 @@ async function acquireDebugger(tabId: number, handlers: DebuggerLeaseHandlers = 
 /**
  * 经 CDP `Runtime.evaluate` 在页面里执行代码。页面 CSP 拦住 `new Function` / eval 时的兜底，
  * 或需要直接走 CDP 时使用。只租用连接，不会断开其它功能（如手机模拟）持有的连接。
+ *
+ * `signal`：租到连接后、真正发出 evaluate 之前再检查一次。调用方已经放弃（停止 / 超时）时
+ * 不再执行脚本，并立即归还连接。
  */
-async function executeViaDebugger(tabId: number, code: string): Promise<string> {
+async function executeViaDebugger(tabId: number, code: string, signal?: AbortSignal): Promise<string> {
   const lease = await acquireDebugger(tabId);
   try {
+    signal?.throwIfAborted();
     const expression = `(async () => { ${code} })()`;
     const result = await lease.send<{
       result?: { value?: unknown };

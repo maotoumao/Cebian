@@ -27,36 +27,80 @@ export async function resolveTabId(tabId?: number): Promise<number> {
 
 // ─── Script execution wrappers ───
 
-/**
- * Execute a function in the active tab (or a specific frame) and return its result.
- */
-export async function executeInTab<T>(
-  tabId: number,
-  func: () => T,
-  frameId?: number,
-): Promise<T> {
-  const target = frameId != null
-    ? { tabId, frameIds: [frameId] }
-    : { tabId };
+/** 等页面脚本返回的默认上限（毫秒）。普通 DOM 读写远用不了这么久。 */
+export const PAGE_SCRIPT_TIMEOUT_MS = 15_000;
 
-  const results = await chrome.scripting.executeScript({ target, func } as any);
-  return results?.[0]?.result as T;
+interface PageScriptOptions {
+  /** 取消信号：触发后立即以 `signal.reason` 拒绝，不再等页面返回。 */
+  signal?: AbortSignal;
+  /** 等页面返回的上限（毫秒），默认 `PAGE_SCRIPT_TIMEOUT_MS`。 */
+  timeoutMs?: number;
 }
 
 /**
- * Execute a function with serialized arguments in the active tab (or a specific frame).
+ * 等一次页面脚本调用返回，但最多等 `timeoutMs`，且随时响应取消。
+ *
+ * 页面主线程被 JS 弹窗（alert / confirm / 「确定离开吗」）卡住、或标签页被休眠时，
+ * `chrome.scripting.executeScript` / CDP `Runtime.evaluate` 会一直不返回；工具不结束，
+ * pi-agent-core 就一直等，停止按钮也无效（#90）。这里让「页面结果 / 超时 / 取消」
+ * 三者先到先得。被放弃的原调用之后再结束也只是被静默丢弃。
+ */
+export function awaitPageScript<T>(pending: Promise<T>, options: PageScriptOptions = {}): Promise<T> {
+  const { signal, timeoutMs = PAGE_SCRIPT_TIMEOUT_MS } = options;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => finish(() => reject(signal!.reason));
+    function finish(settle: () => void) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      settle();
+    }
+
+    // 原调用的结果（含迟到的 rejection）一律在这里接住，不会变成 unhandled rejection
+    pending.then(
+      (value) => finish(() => resolve(value)),
+      (error) => finish(() => reject(error)),
+    );
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => {
+      finish(() => reject(new Error(
+        `The page did not respond within ${Math.round(timeoutMs / 1000)}s. ` +
+        'The injected script may still be running, the page may still be loading or be blocked by a JavaScript dialog ' +
+        '(alert / confirm / "Leave site?"), or the tab may be asleep or frozen. ' +
+        'The action may already have taken effect (e.g. a click that opened a dialog) — check the page state before retrying, ' +
+        'and ask the user to dismiss any dialog on that tab.',
+      )));
+    }, timeoutMs);
+  });
+}
+
+/**
+ * 在标签页（或指定 frame）里执行带参数的函数并返回结果，受 `awaitPageScript` 的超时 / 取消约束。
  */
 export async function executeInTabWithArgs<TArgs extends any[], T>(
   tabId: number,
   func: (...args: TArgs) => T,
   args: TArgs,
-  frameId?: number,
+  options: PageScriptOptions & { frameId?: number } = {},
 ): Promise<T> {
+  const { frameId, ...wait } = options;
+  // 先看一眼取消信号：停止发生在注入之前（如 screenshot 切 tab 后的等待期间）就不再往页面注入
+  wait.signal?.throwIfAborted();
   const target = frameId != null
     ? { tabId, frameIds: [frameId] }
     : { tabId };
 
-  const results = await chrome.scripting.executeScript({ target, func, args } as any);
+  const results = await awaitPageScript(
+    chrome.scripting.executeScript({ target, func, args } as any),
+    wait,
+  );
   return results?.[0]?.result as T;
 }
 

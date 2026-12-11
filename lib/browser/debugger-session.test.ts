@@ -172,4 +172,15 @@ describe('executeViaDebugger', () => {
     expect(fake.attached.has(1)).toBe(true);
     await expect(emulation.send('Emulation.clearDeviceMetricsOverride')).resolves.toEqual({});
   });
+
+  it('等连接期间调用方已放弃：拿到连接后不再执行脚本，并归还连接', async () => {
+    const gate = new AbortController();
+    const running = session.executeViaDebugger(1, 'return 1', gate.signal);
+    gate.abort(new Error('stopped'));
+
+    await expect(running).rejects.toThrow('stopped');
+    const evaluated = fake.api.sendCommand.mock.calls.some(([, method]) => method === 'Runtime.evaluate');
+    expect(evaluated).toBe(false);
+    expect(fake.attached.has(1)).toBe(false);
+  });
 });

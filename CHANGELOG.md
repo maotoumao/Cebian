@@ -18,6 +18,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### 新增 / Added
+
+- 新增模型：MiniMax-M4（MiniMax、MiniMax (CN)、OpenCode Go、OpenRouter、Vercel AI Gateway），GLM-5.4（Mistral、OpenCode Go、OpenRouter、Vercel AI Gateway），Step 5（OpenCode Go、OpenRouter、Together AI、Vercel AI Gateway），OpenRouter 的 Claude Mythos 5 / 5.1 / 5.2、GPT-5.6 Cyber 与 Qwen4 35B A3B，NVIDIA NIM 的 Mistral Large 4、Kimi K3.1 Pro、Inkling 2 Mini / Small 与 Nemotron 3.5 Bolt E4B，Xiaomi MiMo Plan (CN) 的 MiMo-V2.6-Pro-UltraSpeed；其余提供商的内置模型列表也同步到了最新
+
+- Added models: MiniMax-M4 (MiniMax, MiniMax (CN), OpenCode Go, OpenRouter, Vercel AI Gateway), GLM-5.4 (Mistral, OpenCode Go, OpenRouter, Vercel AI Gateway), Step 5 (OpenCode Go, OpenRouter, Together AI, Vercel AI Gateway), Claude Mythos 5 / 5.1 / 5.2, GPT-5.6 Cyber and Qwen4 35B A3B on OpenRouter, Mistral Large 4, Kimi K3.1 Pro, Inkling 2 Mini / Small and Nemotron 3.5 Bolt E4B on NVIDIA NIM, and MiMo-V2.6-Pro-UltraSpeed on Xiaomi MiMo Plan (CN); the built-in model lists of the other providers are refreshed too
+
+### 变更 / Changed
+
+- Hugging Face 上部分模型的思考档位随上游更新：DeepSeek V4 Flash 与 GLM-5.2 改为「关闭 / 高 / 极高」；DeepSeek V4 Pro 新增「关闭」「极高」，DeepSeek V4 Flash 0731 新增「关闭」「低」，其余 DeepSeek V4 型号与 Qwen3.8 27B 新增「关闭」；Inkling 新增「关闭」「最小」「最大」，Inkling Small 新增「最大」；DeepSeek V4.1 Flash 不再提供「极高」，Inkling 2 Small 不再提供「关闭」。之前选的档位不再可用时，会自动调整为该模型支持的档位
+- 部分模型的上下文窗口随上游更新：例如 OpenRouter 上 Kimi K3.1 Pro 从 1M 降至 770K、Ling 3.2 Flash 从 1M 降至 262K、Qwen3.8 2.4T A95B 从 262K 增至 1M、Qwen3 235B A22B Instruct 2507 从 131K 增至 262K；上下文用量和自动压缩按新的窗口计算
+- 保存 OpenRouter 的 API Key 时，改为直接查询这个 Key 是否有效，不再拿最便宜的模型发一次请求：不消耗额度，结果也不再受某个模型是否可用的影响（只校验 Key 本身，不检查余额）
+
+- Thinking levels of some Hugging Face models follow upstream updates: DeepSeek V4 Flash and GLM-5.2 now offer "Off" / "High" / "Extra High"; DeepSeek V4 Pro gains "Off" and "Extra High", DeepSeek V4 Flash 0731 gains "Off" and "Low", and the other DeepSeek V4 models and Qwen3.8 27B gain "Off"; Inkling gains "Off", "Minimal" and "Max", and Inkling Small gains "Max"; DeepSeek V4.1 Flash no longer offers "Extra High", and Inkling 2 Small no longer offers "Off". A previously selected level that is no longer available is adjusted to one the model supports
+- Some models' context windows follow upstream updates: for example, on OpenRouter Kimi K3.1 Pro shrinks from 1M to 770K and Ling 3.2 Flash from 1M to 262K, while Qwen3.8 2.4T A95B grows from 262K to 1M and Qwen3 235B A22B Instruct 2507 from 131K to 262K. Context usage and auto-compaction follow the new windows
+- Saving an OpenRouter API key now checks the key directly instead of sending a request to the cheapest model, so it uses no credits and the result no longer depends on whether a particular model is available (it checks the key itself, not the remaining credits)
+
+### 移除 / Removed
+
+- 内置模型列表移除了上游已下架的模型，例如 GitHub Copilot 的 Claude Fable 5、Gemini 3.8 Flash、Gemini 4 Argon、Kimi K3 与 Grok 4.6，Anthropic 的 Claude Sonnet 4.5，Mistral 的 GLM-5.2，OpenRouter 上的 Gemini 2.5 Flash / Pro、GPT-4、GPT-3.5 Turbo 16k、Kimi K2 0711 / 0905、Mistral Large、Nova Premier 与 Step 5 Preview，Hugging Face 的 DeepSeek-R1、DeepSeek V3 0324、Kimi-K2 系列、MiniMax-M2 / M2.1、GLM-4.5 / 4.6V / 5.1 与 MiMo-V2.5 / V2.5-Pro，OpenCode Go 的 Kimi K2.7 Code、Hy3、Hy4 preview 与 Step 5 Preview，NVIDIA NIM 的 Gemma 3 12B / 4B 与 Cosmos Reason2 8B，以及 Together AI 的 Ternary Bonsai 27B 与 Beam 1.0 501B。之前选用（或设为新对话默认）这些模型的对话，需要换一个模型才能继续
+
+- Models retired upstream are removed from the built-in lists — for example Claude Fable 5, Gemini 3.8 Flash, Gemini 4 Argon, Kimi K3 and Grok 4.6 on GitHub Copilot; Claude Sonnet 4.5 on Anthropic; GLM-5.2 on Mistral; Gemini 2.5 Flash / Pro, GPT-4, GPT-3.5 Turbo 16k, Kimi K2 0711 / 0905, Mistral Large, Nova Premier and Step 5 Preview on OpenRouter; DeepSeek-R1, DeepSeek V3 0324, the Kimi-K2 models, MiniMax-M2 / M2.1, GLM-4.5 / 4.6V / 5.1 and MiMo-V2.5 / V2.5-Pro on Hugging Face; Kimi K2.7 Code, Hy3, Hy4 preview and Step 5 Preview on OpenCode Go; Gemma 3 12B / 4B and Cosmos Reason2 8B on NVIDIA NIM; and Ternary Bonsai 27B and Beam 1.0 501B on Together AI. Chats that used one of these models (or had it as the default for new chats) need a different model to continue
+
+### 修复 / Fixed
+
+- 操作网页时，如果页面被弹窗（如「确定离开吗」、确认框）卡住或标签页已休眠，对话不再一直转圈：这一步会在超时后报错并提示去关掉弹窗，点停止按钮也能立即结束；之后发新消息、或在录制中点发送，也不会再卡在发送前 ([#90](https://github.com/maotoumao/Cebian/issues/90))
+- 修复 Groq 上的模型调用工具时漏填可选参数，请求被拒绝并报 400 `missing properties`
+
+- When a web page Cebian is operating on gets stuck on a dialog (such as "Leave site?" or a confirm box) or the tab is asleep, the chat no longer spins forever: the step fails after a timeout with a hint to dismiss the dialog, the stop button ends it right away, and new messages — including sending while recording — no longer hang before sending ([#90](https://github.com/maotoumao/Cebian/issues/90))
+- Fixed Groq rejecting tool calls with a 400 `missing properties` error when the model left out an optional argument
+
 ## 1.8.4 - 2026-11-30
 
 ### 新增 / Added

@@ -514,7 +514,7 @@ export const inspectTool: AgentTool<typeof InspectParameters> = {
 
   async execute(_toolCallId, params, signal): Promise<AgentToolResult<{}>> {
     signal?.throwIfAborted();
-    const result = await executeInTabWithArgs(params.tabId, performInspect, [params], params.frameId);
+    const result = await executeInTabWithArgs(params.tabId, performInspect, [params], { frameId: params.frameId, signal });
     return {
       content: [{ type: 'text', text: result }],
       details: {},

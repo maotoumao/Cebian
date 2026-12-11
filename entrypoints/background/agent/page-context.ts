@@ -7,6 +7,7 @@
 // 不是通用的浏览器能力）。
 
 import { isLikelyPdfUrl } from '@/lib/tools/pdf';
+import { awaitPageScript } from '@/lib/browser/tab-actions';
 import { stripEnvelopeTags } from '@/lib/agent/prompt-envelope';
 
 /**
@@ -34,9 +35,15 @@ interface PageMeta {
   activeElement?: string | null;
 }
 
+/**
+ * 读当前页元信息的上限。每条消息发送前都会走这里；页面被 JS 弹窗卡住时注入永不返回，
+ * 不设上限会让之后的每条消息都卡在发送前（#90）。元信息只是锦上添花，拿不到就算了。
+ */
+const META_TIMEOUT_MS = 2_000;
+
 async function getActiveTabMeta(tabId: number): Promise<PageMeta> {
   try {
-    const results = await chrome.scripting.executeScript({
+    const results = await awaitPageScript(chrome.scripting.executeScript({
       target: { tabId },
       func: () => {
         const meta = (name: string) =>
@@ -70,10 +77,10 @@ async function getActiveTabMeta(tabId: number): Promise<PageMeta> {
           activeElement: activeElementDesc,
         };
       },
-    });
+    }), { timeoutMs: META_TIMEOUT_MS });
     return results?.[0]?.result ?? {};
   } catch {
-    // chrome://, chrome-extension://, Web Store, etc. — can't inject
+    // chrome://、扩展页、Web Store 等无法注入；或页面没在时限内响应
     return {};
   }
 }
