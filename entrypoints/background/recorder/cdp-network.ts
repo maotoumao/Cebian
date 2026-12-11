@@ -6,7 +6,7 @@
 // `*ExtraInfo` 事件，Cookie 根本不采集。扩展自己的页面（含 Cebian 发给模型的请求）不录。
 
 import { acquireDebugger, type DebuggerLease } from '@/lib/browser/debugger-session';
-import { isInjectablePage } from '@/lib/browser/tab-actions';
+import { awaitPageScript, isInjectablePage } from '@/lib/browser/tab-actions';
 import { fromCdpResourceType } from '@/lib/recorder/network-filter';
 import type { NetworkEntry, NetworkLog } from '@/lib/recorder/network-types';
 import { NETWORK_BODY_MAX } from '@/lib/recorder/constants';
@@ -18,6 +18,12 @@ import { NetworkLogBuilder } from './network-log';
 
 /** 停止时等待未取完的请求 / 响应体的最长时间。 */
 const STOP_DRAIN_MS = 1500;
+/**
+ * 关 Network 域最多等多久。页面被 JS 弹窗卡住时这条命令不返回，不设上限录制就定不了稿，
+ * 录制中点发送会一直卡住（#90）。命令已经发出、同一会话上的命令按序执行，迟到也排在下一轮
+ * 的 Network.enable 之前，不会关掉新一轮的采集。
+ */
+const DISABLE_WAIT_MS = 1000;
 /** 浏览器为 getResponseBody 保留的缓冲：单个资源要大于单体上限，否则大一些的 JSON 会被提前丢掉。 */
 const RESOURCE_BUFFER_BYTES = NETWORK_BODY_MAX * 4;
 const TOTAL_BUFFER_BYTES = 50 * 1024 * 1024;
@@ -74,7 +80,9 @@ function uncountNetworkUser(holding: Holding): boolean {
 async function releaseHolding(holding: Holding): Promise<void> {
   if (holding.released) return;
   holding.released = true;
-  if (uncountNetworkUser(holding)) await holding.lease.send('Network.disable').catch(() => undefined);
+  if (uncountNetworkUser(holding)) {
+    await awaitPageScript(holding.lease.send('Network.disable'), { timeoutMs: DISABLE_WAIT_MS }).catch(() => undefined);
+  }
   await holding.lease.release().catch(() => undefined);
 }
 

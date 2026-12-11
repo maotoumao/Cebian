@@ -1,6 +1,7 @@
 import { Type } from 'typebox';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { TOOL_TAB } from '@/lib/tools/names';
+import { awaitPageScript } from '@/lib/browser/tab-actions';
 
 // ─── Parameters: single flat object (OpenAI requires top-level "type": "object") ───
 
@@ -104,14 +105,15 @@ export const tabTool: AgentTool<typeof TabParameters> = {
           throw new Error('"tabId" is required for list_frames action.');
         }
         const tabId = params.tabId;
-        const results = await (chrome.scripting.executeScript as any)({
+        // allFrames：任何一个 frame 卡住（如顶层页被弹窗阻塞）整个调用都不返回，需要超时兜底
+        const results = await awaitPageScript((chrome.scripting.executeScript as any)({
           target: { tabId, allFrames: true },
           func: () => ({
             url: window.location.href,
             title: document.title,
             isTop: window === window.top,
           }),
-        });
+        }), { signal });
         const frames = (results as chrome.scripting.InjectionResult[]).map(r => ({
           frameId: r.frameId,
           ...r.result,

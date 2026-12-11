@@ -2,10 +2,17 @@ import { Type } from 'typebox';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { TOOL_EXECUTE_JS } from '@/lib/tools/names';
 import { executeViaDebugger, isDebuggerAvailable } from '@/lib/browser/debugger-session';
+import { awaitPageScript } from '@/lib/browser/tab-actions';
 import { vfs } from '@/lib/persistence/vfs';
 
 /** Sentinel value returned by the injected func when CSP blocks new Function(). */
 const CSP_BLOCKED = '__cebian_csp_blocked__';
+
+/**
+ * 等用户脚本返回的上限。脚本里可能有 fetch / 轮询等合理的耗时操作，比普通 DOM 读写放宽；
+ * 但页面被 JS 弹窗卡住时仍要能结束，不能让整轮对话一直挂着（#90）。
+ */
+const SCRIPT_TIMEOUT_MS = 60_000;
 
 const ExecuteJsParameters = Type.Object({
   code: Type.String({
@@ -50,7 +57,8 @@ export const executeJsTool: AgentTool<typeof ExecuteJsParameters> = {
     'Use for DOM operations, data extraction, page modifications, ' +
     'calling page APIs, or reading localStorage/sessionStorage. ' +
     'The code runs in the page context with full access to the DOM and page globals. ' +
-    'The return value is JSON-serialized and returned in full — do not pre-chunk or probe for a size limit.',
+    'The return value is JSON-serialized and returned in full — do not pre-chunk or probe for a size limit. ' +
+    `The script must finish within ${SCRIPT_TIMEOUT_MS / 1000}s — avoid long waits or polling inside it.`,
   parameters: ExecuteJsParameters,
 
   async execute(_toolCallId, params, signal): Promise<AgentToolResult<{}>> {
@@ -64,7 +72,8 @@ export const executeJsTool: AgentTool<typeof ExecuteJsParameters> = {
     // Try executing via chrome.scripting.executeScript (MAIN world).
     // If the page has a strict CSP that blocks eval/new Function, the injected
     // func catches the error and returns a sentinel so we can fall back to CDP.
-    const results = await chrome.scripting.executeScript({
+    const wait = { signal, timeoutMs: SCRIPT_TIMEOUT_MS };
+    const results = await awaitPageScript(chrome.scripting.executeScript({
       target,
       func: async (code: string, cspSentinel: string) => {
         try {
@@ -78,7 +87,7 @@ export const executeJsTool: AgentTool<typeof ExecuteJsParameters> = {
       },
       args: [params.code, CSP_BLOCKED],
       ...({ world: 'MAIN' } as any),
-    });
+    }), wait);
 
     const result = results?.[0];
 
@@ -100,7 +109,16 @@ export const executeJsTool: AgentTool<typeof ExecuteJsParameters> = {
       if (!isDebuggerAvailable()) {
         throw new Error('The page\'s Content Security Policy blocks in-page script execution, and this browser has no debugger fallback.');
       }
-      text = await executeViaDebugger(tabId, params.code);
+      // 等待结束（成功 / 超时 / 停止）即关闭闸门：还在等 debugger 连接的调用拿到连接后不再执行脚本。
+      // 停止信号也直接并进去——拿到连接的续体可能先于下面的 finally 运行。
+      // 已经发出的 evaluate 撤不回，会一直租着连接，直到页面恢复、evaluate 结束才释放
+      const gate = new AbortController();
+      const cancel = signal ? AbortSignal.any([signal, gate.signal]) : gate.signal;
+      try {
+        text = await awaitPageScript(executeViaDebugger(tabId, params.code, cancel), wait);
+      } finally {
+        gate.abort();
+      }
       // CDP 走的 fallback 返回的是字符串（包含 sentinel）：
       //   "(no return value)" → 没有返回值
       //   "Error: <msg>"      → 页面里抛了异常

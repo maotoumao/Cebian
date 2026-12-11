@@ -302,6 +302,23 @@ describe('CdpNetworkCapture', () => {
     expect(log.entries[0].t).toBe(1200);
   });
 
+  it('关 Network 域一直不返回（页面被弹窗卡住）：最多等 1 秒就释放连接并交出记录', async () => {
+    const { capture } = await attached();
+    responses['Network.disable'] = () => new Promise(() => {});
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const stopping = capture.stop().finally(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(stopping).resolves.toMatchObject({ entries: [] });
+      expect(leases.get(1)!.release).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('停止时：最后一个用 Network 域的采集关掉它；还有别的采集在用时不关', async () => {
     const first = await attached();
     const second = await attached();

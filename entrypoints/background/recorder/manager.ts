@@ -40,8 +40,15 @@ import type {
 } from '@/lib/recorder/types';
 import { acquireKeepAlive, releaseKeepAlive } from '../lifecycle/keepalive';
 import { randomId } from '@/lib/utils';
+import { awaitPageScript } from '@/lib/browser/tab-actions';
 import { startNetworkCapture, type NetworkCapture } from './network-capture';
 import { eventOffset, sortByTime } from './timeline';
+
+/**
+ * 定稿时最多等内容脚本拆除多久。拆除要给页面发消息、往页面注入停止函数，页面被 JS 弹窗卡住
+ * 时两者都不返回；不设上限，录制中点发送会一直卡在等录制定稿（#90）。
+ */
+const TEARDOWN_WAIT_MS = 2_000;
 
 // ─── Types ────────────────────────────────────────────────────────────
 
@@ -159,10 +166,13 @@ class Recorder {
   /** 本轮的网络采集；没开网络录制时为 null。 */
   private network: NetworkCapture | null = null;
   /**
-   * 上一轮定稿时拆除内容脚本的任务。新一轮注入前先等它结束：拆除会调用页面里脚本的全局停止
-   * 函数，晚于新脚本初始化执行就会把新一轮的脚本关掉。
+   * 往轮遗留、尚未结束的内容脚本拆除（定稿时的拆除、切换中没拆完的、换轮后迟到注入的清理），
+   * 按标签页记。新一轮往某个标签页注入前先等这个标签页的拆完：
+   * 拆除会调用该页里脚本的全局停止函数，晚于新脚本初始化执行就会把新一轮的脚本关掉。停止函数
+   * 只作用于它所在的标签页，所以只需等同一标签页的——某个页面被弹窗卡住、拆除迟迟不结束时，
+   * 不会拖住新一轮在别的标签页上的录制（#90）。
    */
-  private contentTeardown: Promise<void> = Promise.resolve();
+  private contentTeardowns = new Map<number, Promise<void>>();
   /** 最近一次获得焦点的窗口（不含失焦）。 */
   private focusedWindowId: number | null = null;
   /**
@@ -487,6 +497,8 @@ class Recorder {
     const sealedTruncated = this.truncated;
     // 事件按到达顺序入列，定稿时恢复成发生顺序
     const sealedEvents = sortByTime(this.events);
+    // 结束时刻取封存时刻，不含拆除内容脚本与网络收尾（取完未完成的响应体、释放调试连接）的时间
+    const endedAt = Date.now();
 
     // Synchronous teardown FIRST so subsequent messages see idle state.
     this.status = 'idle';
@@ -514,15 +526,19 @@ class Recorder {
     const teardown = observed != null
       ? contentHooks.detach(observed).catch((err) => console.warn('[recorder] detach failed:', err))
       : Promise.resolve();
-    // 接在尚未结束的拆除后面，不能用一个已完成的任务把它们覆盖掉
-    this.addContentTeardown(teardown);
+    // 接在该标签页尚未结束的拆除后面，不能用一个已完成的任务把它们覆盖掉
+    if (observed != null) this.addContentTeardown(observed, teardown);
     // 本轮切换中还没拆完的也接进去：下一轮可能马上注入到那个标签页
-    for (const pending of this.detachingTabs.values()) this.addContentTeardown(pending);
+    for (const [tabId, pending] of this.detachingTabs) this.addContentTeardown(tabId, pending);
     this.detachingTabs.clear();
-    await teardown;
+    // 跨窗口切换的状态只属于本轮：它的拆除可能迟迟不结束，不能留到下一轮去拦标签页切换
+    this.pendingWindowTarget = null;
+    // 定稿只等一会儿；没拆完的拆除仍在上面的拆除链里，下一轮往这个标签页注入前照样等它真正结束，
+    // 迟到执行的停止函数不会关掉新一轮的脚本
+    await awaitPageScript(teardown, { timeoutMs: TEARDOWN_WAIT_MS }).catch(() => {
+      console.warn('[recorder] content teardown is still pending (page unresponsive); finalizing without it');
+    });
 
-    // 结束时刻不含网络收尾（取完未完成的响应体、释放调试连接）的时间
-    const endedAt = Date.now();
     const networkLog = await networkStopping;
     const session: RecordedSession | null = discard ? null : {
       version: 1,
@@ -693,7 +709,7 @@ class Recorder {
       try {
         await this.detachContent(this.contentHooks, prev);
       } finally {
-        if (this.pendingWindowTarget === windowId) this.pendingWindowTarget = null;
+        if (round === this.round && this.pendingWindowTarget === windowId) this.pendingWindowTarget = null;
       }
       if (gen !== this.switchGeneration || this.status !== 'recording') return;
       if (this.focusedWindowId !== windowId) {
@@ -755,14 +771,14 @@ class Recorder {
       // Generation may have been bumped while detach awaited.
       if (gen !== this.switchGeneration) return;
     }
-    // 等上一轮拆完内容脚本、以及本轮对这个标签页尚未结束的拆除，再注入；等待期间又追加了
+    // 等往轮对这个标签页的拆除、以及本轮对它尚未结束的拆除都结束再注入；等待期间又追加了
     // 拆除（迟到注入的清理等）就接着等
     for (;;) {
-      const teardown = this.contentTeardown;
+      const teardown = this.contentTeardowns.get(tabId);
       const detaching = this.detachingTabs.get(tabId);
       await Promise.all([teardown, detaching]);
       if (gen !== this.switchGeneration) return;
-      if (teardown === this.contentTeardown && detaching === this.detachingTabs.get(tabId)) break;
+      if (teardown === this.contentTeardowns.get(tabId) && detaching === this.detachingTabs.get(tabId)) break;
     }
     this.observedTabId = tabId;
     this.observedAttachFailed = false;
@@ -800,9 +816,9 @@ class Recorder {
       if (round === this.round) {
         await this.detachContent(hooks, tabId);
       } else {
-        // 已经换了一轮：这次拆除归入跨轮的拆除链，新一轮注入前会等它
+        // 已经换了一轮：这次拆除归入该标签页的跨轮拆除链，新一轮往这个标签页注入前会等它
         const teardown = hooks.detach(tabId).catch((err) => console.warn('[recorder] stale-attach detach failed:', err));
-        this.addContentTeardown(teardown);
+        this.addContentTeardown(tabId, teardown);
         await teardown;
       }
       return;
@@ -828,10 +844,15 @@ class Recorder {
     await done;
   }
 
-  /** 把一次跨轮的拆除接进拆除链。 */
-  private addContentTeardown(teardown: Promise<void>): void {
-    const previous = this.contentTeardown;
-    this.contentTeardown = Promise.all([previous, teardown]).then(() => undefined);
+  /** 把一次跨轮的拆除接进该标签页的拆除链；整条链结束后移除登记。 */
+  private addContentTeardown(tabId: number, teardown: Promise<void>): void {
+    const previous = this.contentTeardowns.get(tabId);
+    const done: Promise<void> = Promise.all([previous, teardown])
+      .then(() => undefined)
+      .finally(() => {
+        if (this.contentTeardowns.get(tabId) === done) this.contentTeardowns.delete(tabId);
+      });
+    this.contentTeardowns.set(tabId, done);
   }
 
   private pushTabEvent(

@@ -1,7 +1,7 @@
 import { Type } from 'typebox';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { TOOL_INTERACT } from '@/lib/tools/names';
-import { executeInTabWithArgs, waitForNavigation } from '@/lib/browser/tab-actions';
+import { executeInTabWithArgs, PAGE_SCRIPT_TIMEOUT_MS, waitForNavigation } from '@/lib/browser/tab-actions';
 
 // ─── Shared field schemas (reused by top-level params and sequence steps) ───
 
@@ -571,7 +571,7 @@ export const interactTool: AgentTool<typeof InteractParameters> = {
 
     // wait_navigation runs in extension context (not in-page)
     if (params.action === 'wait_navigation') {
-      const result = await waitForNavigation(tabId, params.timeout ?? 3000);
+      const result = await waitForNavigation(tabId, params.timeout ?? DEFAULT_WAIT_MS);
       return {
         content: [{ type: 'text', text: result }],
         details: {},
@@ -608,7 +608,7 @@ export const interactTool: AgentTool<typeof InteractParameters> = {
         const step = steps[i];
 
         try {
-          const result = await runInPageStep(tabId, step, frameId);
+          const result = await runInPageStep(tabId, step, frameId, signal);
           results.push(`[${i + 1}] ${result}`);
         } catch (err) {
           // 中途失败：把已经跑过的 step 结果连同失败原因一起抛出，让 agent 看到全貌
@@ -624,13 +624,33 @@ export const interactTool: AgentTool<typeof InteractParameters> = {
     }
 
     // All other actions run in-page
-    const result = await runInPageStep(tabId, params, params.frameId);
+    const result = await runInPageStep(tabId, params, params.frameId, signal);
     return {
       content: [{ type: 'text', text: result }],
       details: {},
     };
   },
 };
+
+/** wait / wait_hidden 的页内默认等待时长，与 `performInteraction` 里的默认值一致。 */
+const DEFAULT_WAIT_MS = 3000;
+/** 页内等待之外再给页面留的余量，避免把正常等待误判成页面卡住。 */
+const WAIT_MARGIN_MS = 5000;
+/** setTimeout 能表示的最大延时；超过会被当成约 1ms 立即触发。 */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * 一个 in-page 步骤最多等页面多久。wait / wait_hidden 自己会在页内等 `timeout`，
+ * 上限要在它之上留出余量；其它动作用默认上限。
+ */
+function pageTimeoutFor(step: unknown): number {
+  const { action, timeout } = (step ?? {}) as { action?: unknown; timeout?: unknown };
+  if (action !== 'wait' && action !== 'wait_hidden') return PAGE_SCRIPT_TIMEOUT_MS;
+  // 有的模型把数字传成字符串，页内 setTimeout 会照样按数字处理，这里同样转换
+  const requested = Number(timeout);
+  const waitMs = Number.isFinite(requested) && requested > 0 ? requested : DEFAULT_WAIT_MS;
+  return Math.min(MAX_TIMER_MS, Math.max(PAGE_SCRIPT_TIMEOUT_MS, waitMs + WAIT_MARGIN_MS));
+}
 
 /**
  * 在目标 tab 跑一次 in-page interaction，并把 chrome.scripting 的两种
@@ -647,11 +667,17 @@ export const interactTool: AgentTool<typeof InteractParameters> = {
 async function runInPageStep(
   tabId: number,
   step: unknown,
-  frameId?: number,
+  frameId: number | undefined,
+  signal: AbortSignal | undefined,
 ): Promise<string> {
   // `performInteraction` 自身校验 step.action，并对未知 / 缺参情况返回
   // 带 "Error:" 前缀的字符串 sentinel；这里直接转交，下面统一处理。
-  const result = await executeInTabWithArgs(tabId, performInteraction, [step as Parameters<typeof performInteraction>[0]], frameId);
+  const result = await executeInTabWithArgs(
+    tabId,
+    performInteraction,
+    [step as Parameters<typeof performInteraction>[0]],
+    { frameId, signal, timeoutMs: pageTimeoutFor(step) },
+  );
   const action = (step as { action?: string })?.action ?? 'unknown';
   if (result === undefined) {
     throw new Error(`in-page execution of "${action}" returned no result (likely an uncaught exception in the page).`);

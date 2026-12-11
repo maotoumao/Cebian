@@ -955,37 +955,38 @@ export const readPageTool: AgentTool<typeof ReadPageParameters> = {
     }
 
     let content: string;
+    const inject = { frameId: params.frameId, signal };
 
     switch (mode) {
       case 'text': {
-        content = await executeInTabWithArgs(tabId, extractText, [selector], params.frameId);
+        content = await executeInTabWithArgs(tabId, extractText, [selector], inject);
         break;
       }
       case 'html': {
-        content = await executeInTabWithArgs(tabId, extractHtml, [selector], params.frameId);
+        content = await executeInTabWithArgs(tabId, extractHtml, [selector], inject);
         break;
       }
       case 'markdown': {
         // Full-page cleaned HTML → markdown via offscreen document
-        const html = await executeInTabWithArgs(tabId, extractCleanHtml, [selector], params.frameId);
+        const html = await executeInTabWithArgs(tabId, extractCleanHtml, [selector], inject);
         content = await convertHtmlToMarkdown(html);
         break;
       }
       case 'outline': {
-        content = await executeInTabWithArgs(tabId, extractOutline, [selector], params.frameId);
+        content = await executeInTabWithArgs(tabId, extractOutline, [selector], inject);
         break;
       }
       case 'article': {
         if (selector) {
-          const html = await executeInTabWithArgs(tabId, extractCleanHtml, [selector], params.frameId);
+          const html = await executeInTabWithArgs(tabId, extractCleanHtml, [selector], inject);
           content = await convertHtmlToMarkdown(html);
           break;
         }
 
-        const { html, url } = await executeInTabWithArgs(tabId, getDocumentHtml, [null], params.frameId);
+        const { html, url } = await executeInTabWithArgs(tabId, getDocumentHtml, [null], inject);
         const articleMd = await convertArticleToMarkdown(html, url);
         if (!articleMd) {
-          const fallback = await executeInTabWithArgs(tabId, extractText, [null], params.frameId);
+          const fallback = await executeInTabWithArgs(tabId, extractText, [null], inject);
           content = '(Readability extraction failed, falling back to plain text)\n\n' + fallback;
           break;
         }
@@ -993,7 +994,7 @@ export const readPageTool: AgentTool<typeof ReadPageParameters> = {
         break;
       }
       default:
-        content = await executeInTabWithArgs(tabId, extractText, [selector], params.frameId);
+        content = await executeInTabWithArgs(tabId, extractText, [selector], inject);
     }
 
     // ── outputPath branch ──
