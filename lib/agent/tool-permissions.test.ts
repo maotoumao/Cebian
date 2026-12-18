@@ -223,6 +223,58 @@ describe('createPermissionGate — 安全不变式', () => {
     await expect(gate(ctx('run_skill', 'call-aborted', {}))).rejects.toThrow('aborted');
     expect(discard).toHaveBeenCalledWith('call-aborted');
   });
+
+  it('check 抛错时丢弃该调用的临时状态', async () => {
+    const discard = vi.fn();
+    const gate = createPermissionGate(
+      [fakeGate('run_skill', async () => { throw new Error('check failed'); }, vi.fn(async () => {}), discard)],
+      vi.fn(async () => 'once' as const),
+    );
+    await expect(gate(ctx('run_skill', 'call-check-throws', {}))).rejects.toThrow('check failed');
+    expect(discard).toHaveBeenCalledWith('call-check-throws');
+  });
+
+  it.each([
+    ['无需授权', async () => ({ needsGrant: false })],
+    ['用户允许', async () => ({ needsGrant: true, request: REQUEST })],
+  ] as const)('%s 放行后该轮被中止（框架跳过 execute）→ 丢弃临时状态', async (_label, check) => {
+    const discard = vi.fn();
+    const gate = createPermissionGate(
+      [fakeGate('run_skill', check, vi.fn(async () => {}), discard)],
+      vi.fn(async () => 'once' as const),
+    );
+    const ctrl = new AbortController();
+    expect(await gate(ctx('run_skill', 'call-allowed', {}), ctrl.signal)).toBeUndefined();
+    expect(discard).not.toHaveBeenCalled();
+    ctrl.abort();
+    expect(discard).toHaveBeenCalledWith('call-allowed');
+  });
+
+  it('放行时把 abort 监听的解绑函数交给 gate；解绑后再中止不会 discard', async () => {
+    const discard = vi.fn();
+    const attachRelease = vi.fn();
+    const gate = createPermissionGate(
+      [{ ...fakeGate('run_skill', async () => ({ needsGrant: false }), vi.fn(async () => {}), discard), attachRelease }],
+      vi.fn(async () => 'once' as const),
+    );
+    const ctrl = new AbortController();
+    await gate(ctx('run_skill', 'call-release', {}), ctrl.signal);
+    expect(attachRelease).toHaveBeenCalledWith('call-release', expect.any(Function));
+    attachRelease.mock.calls[0][1]();
+    ctrl.abort();
+    expect(discard).not.toHaveBeenCalled();
+  });
+
+  it('门禁返回时已中止 → 立即丢弃', async () => {
+    const discard = vi.fn();
+    const ctrl = new AbortController();
+    const gate = createPermissionGate(
+      [fakeGate('run_skill', async () => { ctrl.abort(); return { needsGrant: false }; }, vi.fn(async () => {}), discard)],
+      vi.fn(async () => 'once' as const),
+    );
+    await gate(ctx('run_skill', 'call-aborted-during-check', {}), ctrl.signal);
+    expect(discard).toHaveBeenCalledWith('call-aborted-during-check');
+  });
 });
 
 describe('describePermission — 权限 token → 人话路由', () => {
@@ -231,6 +283,7 @@ describe('describePermission — 权限 token → 人话路由', () => {
     expect(describePermission('page.executeJs')).toBe('chat.permission.perm.pageExecuteJs');
     expect(describePermission('vfs.read')).toBe('chat.permission.perm.vfsRead');
     expect(describePermission('vfs.write')).toBe('chat.permission.perm.vfsWrite');
+    expect(describePermission('vfs.data')).toBe('chat.permission.perm.vfsData');
     expect(describePermission('bgFetch')).toBe('chat.permission.perm.bgFetchAny');
   });
 

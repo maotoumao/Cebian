@@ -25,12 +25,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - DeepSeek、zAI（智谱）等通过 API Key 接入的内置提供商，可以在设置里的「额外模型」中添加内置列表还没有的模型：手动填写 Model ID，或在 OpenAI 兼容的提供商上从远端获取后勾选加入；每个额外模型选一个同提供商的内置模型作为参照，请求格式沿用参照模型。参照模型被移出内置列表后，该额外模型会暂时不可用，并在设置里提示重新选择 ([#68](https://github.com/maotoumao/Cebian/issues/68))
 - 划词工具条可以设置思考深度：在「设置 → 页面交互」的工具条模型旁选择，默认「不指定」，请求与之前相同。每个工具条操作也能在编辑页的「模型与思考」里单独指定模型和思考深度，默认跟随工具条设置；所选模型不可用时依次改用工具条模型、对话模型 ([#111](https://github.com/maotoumao/Cebian/issues/111))
 - 一键总结当前网页：按快捷键 Alt+Shift+S（macOS 上为 ⌥⇧S），或在网页上右键选择「用 Cebian 总结此页面」，会打开侧边栏并在新对话里发送总结请求，消息上带一个该页面的来源标签，点击可切回那个页面；还没选模型时会先提示选择，选好后自动发出。在「设置 → 页面交互」的「总结页面快捷键」里可以查看当前快捷键、跳到浏览器的快捷键设置修改，并自定义发送的提示词 ([#95](https://github.com/maotoumao/Cebian/issues/95))
+- 技能脚本可以跨对话保存数据：在 SKILL.md 里声明 `vfs.data` 权限后，脚本能用 `skillData` 读写这个技能自己的持久数据文件夹（`~/.cebian/skills-data/<技能名>/`），删除对话不会清掉它，备份「技能与提示词」时也会一并带上（恢复不含这个文件夹的旧备份时不会清空它）。删除技能会撤销它的「始终允许」授权，之后装回同名技能能看到原来的数据，但要重新授权 ([#92](https://github.com/maotoumao/Cebian/issues/92))
 
 - Added models: MiniMax-M4 (MiniMax, MiniMax (CN), OpenCode Go, OpenRouter, Vercel AI Gateway), GLM-5.4 (Mistral, OpenCode Go, OpenRouter, Vercel AI Gateway), Step 5 (OpenCode Go, OpenRouter, Together AI, Vercel AI Gateway), Claude Mythos 5 / 5.1 / 5.2, GPT-5.6 Cyber and Qwen4 35B A3B on OpenRouter, Mistral Large 4, Kimi K3.1 Pro, Inkling 2 Mini / Small and Nemotron 3.5 Bolt E4B on NVIDIA NIM, and MiMo-V2.6-Pro-UltraSpeed on Xiaomi MiMo Plan (CN); the built-in model lists of the other providers are refreshed too
 - Custom models with Reasoning turned on can now pick a thinking parameter format in their model settings (OpenAI reasoning_effort, DeepSeek, Qwen · DashScope, Qwen chat template or OpenRouter; the default still detects it from the base URL). With the right format, setting thinking to "Off" sends the matching turn-off parameter to Ollama, vLLM and third-party DeepSeek / Qwen hosts ([#66](https://github.com/maotoumao/Cebian/issues/66))
 - Built-in API Key providers such as DeepSeek and zAI (Zhipu) can now add models the built-in list doesn't include yet under "Extra models" in settings: type a model ID, or, for OpenAI-compatible providers, fetch the provider's model list and pick from it. Each extra model uses a built-in model of the same provider as its reference and sends requests in that model's format. If the reference model leaves the built-in list, the extra model becomes unavailable until you choose a new reference in settings ([#68](https://github.com/maotoumao/Cebian/issues/68))
 - The selection toolbar can now use a thinking level: pick it next to the toolbar model in Settings → Page interaction. It is "Not set" by default, which sends the same requests as before. Each toolbar action can also choose its own model and thinking level under "Model and thinking" on its edit page, following the toolbar settings by default; if the chosen model is unavailable, the toolbar model is used, then the conversation model ([#111](https://github.com/maotoumao/Cebian/issues/111))
 - Summarize the current page in one step: press Alt+Shift+S (⌥⇧S on macOS), or right-click a page and choose "Summarize this page with Cebian", to open the sidebar and send a summary request in a new chat. The message carries a source tag for that page, which you can click to switch back to it; if no model is selected yet, you are asked to pick one and the request is sent once you do. Under "Summarize page shortcut" in Settings → Page interaction you can see the current shortcut, jump to the browser's shortcut settings to change it, and customize the prompt that is sent ([#95](https://github.com/maotoumao/Cebian/issues/95))
+- Skill scripts can keep data across chats: a skill that declares the `vfs.data` permission in SKILL.md gets a `skillData` global for reading and writing its own persistent data folder (`~/.cebian/skills-data/<skill-name>/`). Deleting a chat does not clear it, and "Skills & prompts" backups include it (restoring an older backup that lacks this folder leaves it untouched). Deleting a skill revokes its "Always allow" grant, so a skill later installed under the same name sees the old data but has to be authorized again ([#92](https://github.com/maotoumao/Cebian/issues/92))
 
 ### 变更 / Changed
 
@@ -38,11 +40,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - 部分模型的上下文窗口随上游更新：例如 OpenRouter 上 Kimi K3.1 Pro 从 1M 降至 770K、Ling 3.2 Flash 从 1M 降至 262K、Qwen3.8 2.4T A95B 从 262K 增至 1M、Qwen3 235B A22B Instruct 2507 从 131K 增至 262K；上下文用量和自动压缩按新的窗口计算
 - 保存 OpenRouter 的 API Key 时，改为直接查询这个 Key 是否有效，不再拿最便宜的模型发一次请求：不消耗额度，结果也不再受某个模型是否可用的影响（只校验 Key 本身，不检查余额）
 - 划词工具条选的模型因凭据不可用（如提供商的 API Key 被删除、登录未验证）时，改用对话模型，不再照样用它发出注定失败的请求 ([#111](https://github.com/maotoumao/Cebian/issues/111))
+- 从备份恢复「技能与提示词」后，相关技能要重新授权才能运行：用「替换」恢复时所有技能都要重新确认，用「合并」恢复时备份里带有的技能（包括只带了这个技能数据的）要重新确认 ([#92](https://github.com/maotoumao/Cebian/issues/92))
 
 - Thinking levels of some Hugging Face models follow upstream updates: DeepSeek V4 Flash and GLM-5.2 now offer "Off" / "High" / "Extra High"; DeepSeek V4 Pro gains "Off" and "Extra High", DeepSeek V4 Flash 0731 gains "Off" and "Low", and the other DeepSeek V4 models and Qwen3.8 27B gain "Off"; Inkling gains "Off", "Minimal" and "Max", and Inkling Small gains "Max"; DeepSeek V4.1 Flash no longer offers "Extra High", and Inkling 2 Small no longer offers "Off". A previously selected level that is no longer available is adjusted to one the model supports
 - Some models' context windows follow upstream updates: for example, on OpenRouter Kimi K3.1 Pro shrinks from 1M to 770K and Ling 3.2 Flash from 1M to 262K, while Qwen3.8 2.4T A95B grows from 262K to 1M and Qwen3 235B A22B Instruct 2507 from 131K to 262K. Context usage and auto-compaction follow the new windows
 - Saving an OpenRouter API key now checks the key directly instead of sending a request to the cheapest model, so it uses no credits and the result no longer depends on whether a particular model is available (it checks the key itself, not the remaining credits)
 - When the selection toolbar's model is unavailable because of its credentials (for example its provider's API key was removed, or the sign-in isn't verified), the toolbar now uses the conversation model instead of sending a request that is bound to fail ([#111](https://github.com/maotoumao/Cebian/issues/111))
+- After restoring "Skills & prompts" from a backup, the affected skills must be authorized again before they run: with "Replace" every skill asks again, and with "Merge" the skills included in the backup (including ones for which only their data was included) ask again ([#92](https://github.com/maotoumao/Cebian/issues/92))
 
 ### 移除 / Removed
 
@@ -54,9 +58,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - 操作网页时，如果页面被弹窗（如「确定离开吗」、确认框）卡住或标签页已休眠，对话不再一直转圈：这一步会在超时后报错并提示去关掉弹窗，点停止按钮也能立即结束；之后发新消息、或在录制中点发送，也不会再卡在发送前 ([#90](https://github.com/maotoumao/Cebian/issues/90))
 - 修复 Groq 上的模型调用工具时漏填可选参数，请求被拒绝并报 400 `missing properties`
+- 技能脚本改为每次运行都在独立的沙箱中执行，一个技能无法再窥探或冒用其他技能运行时获得的权限 ([#92](https://github.com/maotoumao/Cebian/issues/92))
+- 授权卡片弹出后，如果这个技能被删除、重装或改动，再点「始终允许此技能」不会保存为永久授权，改动后的技能下次运行仍要重新确认（技能被删除或脚本有变化时，这一次运行也会失败） ([#92](https://github.com/maotoumao/Cebian/issues/92))
+- 技能脚本通过 `vfs` 新建文件或文件夹时，名称里不能再含反斜杠或控制字符（会直接报错），避免这类文件让之后整个分类的备份失败
+- 技能脚本的 `unlink` 只删除文件：传入文件夹（包括 `unlink('.')` 这样指向自己根目录的路径）会直接报错，不再连同整个文件夹一起删掉；也不能再把文件当成文件夹往里写（先写文件 `state` 再写 `state/x` 会报错），这类文件之前既进不了备份，删除 `state` 时还会被一并删掉
 
 - When a web page Cebian is operating on gets stuck on a dialog (such as "Leave site?" or a confirm box) or the tab is asleep, the chat no longer spins forever: the step fails after a timeout with a hint to dismiss the dialog, the stop button ends it right away, and new messages — including sending while recording — no longer hang before sending ([#90](https://github.com/maotoumao/Cebian/issues/90))
 - Fixed Groq rejecting tool calls with a 400 `missing properties` error when the model left out an optional argument
+- Skill scripts now run in a fresh sandbox every time, so one skill can no longer spy on or borrow the permissions granted to another skill's run ([#92](https://github.com/maotoumao/Cebian/issues/92))
+- If a skill is deleted, reinstalled or edited while its permission prompt is open, clicking "Always allow this skill" no longer saves a permanent grant, so the changed skill asks again next time (if the skill was deleted or its script changed, this run fails as well) ([#92](https://github.com/maotoumao/Cebian/issues/92))
+- Skill scripts can no longer create files or folders whose names contain backslashes or control characters through `vfs` (the call fails right away), so such files no longer make backups of the whole category fail
+- `unlink` in skill scripts now only deletes files: passing a folder (including a path to the script's own root such as `unlink('.')`) fails with an error instead of deleting the whole folder. Scripts also can no longer write into a file as if it were a folder (writing `state/x` after the file `state` fails); such files used to be left out of backups and were deleted along with `state`
 
 ## 1.8.4 - 2026-11-30
 

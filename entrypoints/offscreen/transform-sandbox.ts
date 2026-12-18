@@ -1,12 +1,7 @@
 // 划词动作输出后处理脚本的一次性沙箱宿主（offscreen 侧）。
 //
-// 与 skill 共用同一份 sandbox.html，但**刻意不共用实例**：每次执行新建一个 iframe，
-// 拿到结果或超时立即销毁。两个理由：
-// 1. 长存的共享沙箱是同一个 realm——脚本能挂 message 监听看到后续 skill 的 `sandbox:run`
-//    信封（含代码 / 参数 / 权限），再伪造 `sandbox:*` 消息借其权限行事。一次性实例把这条
-//    路断掉：本模块只认自己那个 iframe 的消息，共享中继也只认共享实例（白名单），
-//    且 sandbox 侧只接受直接宿主发来的协议消息，兄弟 iframe 注入不了。
-// 2. 独占实例可以随时销毁，共享实例不能（会打断正在跑的 skill）。
+// 与 skill 运行一样，每次执行新建一个独立的沙箱 iframe（见 sandbox-frame），拿到结果或
+// 超时立即销毁：脚本看不到别的执行的消息，也借不到别的执行的权限。
 //
 // 局限（如实记录）：
 // - sandbox page 的 CSP 是所有实例共享的（见 wxt.config.ts），故脚本仍能访问原生 fetch。
@@ -15,6 +10,8 @@
 //   offscreen 文档同线程。同线程时 `while(true){}` 会连本文档的定时器一起卡住，下面这个
 //   超时就发不出来——真正的兜底是 background 侧那道独立超时（见 page-actions/transform.ts），
 //   它保证卡片不会永远转圈。
+
+import { createSandboxFrame } from './sandbox-frame';
 
 /** 等待上限。能跑到时就靠销毁 iframe 掐断脚本；跑不到时由 background 侧超时兜底。 */
 const TRANSFORM_TIMEOUT_MS = 5_000;
@@ -93,44 +90,18 @@ export function runScriptHookInFreshSandbox(
   args: Record<string, unknown>,
 ): Promise<TransformResult> {
   return new Promise((resolve) => {
-    const frame = document.createElement('iframe');
-    frame.src = chrome.runtime.getURL('/sandbox.html');
-    frame.style.display = 'none';
-
     let settled = false;
-    let started = false;
     const finish = (out: TransformResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      window.removeEventListener('message', onMessage);
-      frame.remove();
+      frame.dispose();
       resolve(out);
     };
 
-    const onMessage = (event: MessageEvent) => {
-      // 只听自己这个 iframe；别的实例（skill 的共享沙箱）与它无关。
-      if (event.source !== frame.contentWindow) return;
-      const msg = event.data;
-      if (!msg || typeof msg.type !== 'string') return;
-      if (msg.type === 'sandbox:ready') {
-        // 只发一次：脚本可以自己 postMessage 伪造 ready，不设闸就会被它拖进重复执行循环。
-        if (started) return;
-        started = true;
-        frame.contentWindow?.postMessage(
-          {
-            type: 'sandbox:run',
-            // 一次性实例只跑一次，故 id 用固定值即可——它不参与任何授权决策。
-            id: 'transform',
-            code: wrapHookCall(script, hook),
-            args,
-            permissions: [],
-            vfsRoot: null,
-          },
-          '*',
-        );
-        return;
-      }
+    // 只会收到这个 iframe 自己的消息；ready 前排队的 run 信封由 sandbox-frame 冲刷，
+    // 重复的（脚本伪造的）ready 也由它忽略，不会被拖进重复执行循环。
+    const frame = createSandboxFrame((msg) => {
       if (msg.type === 'sandbox:run_result') {
         if (typeof msg.error === 'string') finish({ error: msg.error });
         else if (typeof msg.result === 'string' && msg.result.startsWith(RESULT_SENTINEL)) {
@@ -146,14 +117,22 @@ export function runScriptHookInFreshSandbox(
       }
       // 其它 sandbox:* 消息（chrome_call / vfs_call / bg_fetch 等）一概忽略——零权限执行
       // 不该发出它们，发出即视为脚本在试探：不给回应，也绝不转发给 background。
-    };
+    });
+
+    frame.post({
+      type: 'sandbox:run',
+      // 一次性实例只跑一次，故 id 用固定值即可——它不参与任何授权决策。
+      id: 'transform',
+      code: wrapHookCall(script, hook),
+      args,
+      permissions: [],
+      vfsRoot: null,
+      dataRoot: null,
+    });
 
     const timer = setTimeout(
       () => finish({ error: `Transform script timed out after ${TRANSFORM_TIMEOUT_MS} ms` }),
       TRANSFORM_TIMEOUT_MS,
     );
-
-    window.addEventListener('message', onMessage);
-    document.body.appendChild(frame);
   });
 }

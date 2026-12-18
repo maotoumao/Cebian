@@ -85,6 +85,7 @@ Each entry is one of:
 - **`page.executeJs`** — exposes the global `executeInPage(code)` async function for injecting JS into a tab.
 - **`bgFetch`** or **`bgFetch:<match-pattern>`** — exposes the `bgFetch(url, init?)` global, a fetch-like helper that runs in the background service worker (bypasses CORS). Bare `bgFetch` allows any http(s) URL (`*://*/*`); add a match-pattern to scope to specific hosts. Multiple `bgFetch:` lines OR together. See the bgFetch section below.
 - **`vfs.read`** / **`vfs.write`** — exposes the `vfs` global with file methods scoped to `/workspaces/<sessionId>/<skill>/`. `vfs.write` automatically implies the read methods (no separate `vfs.read` needed when you also write). See the vfs section below.
+- **`vfs.data`** — exposes the `skillData` global (same methods as `vfs`) scoped to the skill's persistent data folder `~/.cebian/skills-data/<skill>/`, which survives across sessions. Grants both read and write. Independent of `vfs.read` / `vfs.write` — each only reaches its own folder. See the skillData section below.
 
 Failure modes for misdeclared permissions:
 
@@ -235,7 +236,7 @@ All paths are **relative** to the skill's per-session workspace at `/workspaces/
 
 - The skill **cannot** write outside its own workspace folder. Absolute paths (`/foo`), `~`-prefixed paths, and any `..` segment that would escape the root are rejected at the path-resolution layer.
 - Workspace folders live at `/workspaces/<sessionId>/<skillName>/` and are cleared automatically when the session is deleted — no manual cleanup needed.
-- This is **per-session**, not cross-session persistence. Each new chat session starts with an empty workspace. If you need a long-lived cache across sessions, declare nothing here and have the agent maintain state elsewhere; cross-session skill state is not in v1.
+- This is **per-session**, not cross-session persistence. Each new chat session starts with an empty workspace. For state that must survive across sessions (settings, caches, counters, history), declare `vfs.data` and use `skillData` instead — see below.
 
 ### Permissions
 
@@ -244,7 +245,7 @@ All paths are **relative** to the skill's per-session workspace at `/workspaces/
 | `vfs.read` only | `readFile`, `readdir`, `stat`, `exists` |
 | `vfs.write` only | All of the above **plus** `writeFile`, `mkdir`, `unlink` |
 
-`vfs.write` automatically implies the read methods on the same scope — the `.data` subdirectory is already the privacy boundary, withholding introspection of the skill's own output gives no security gain. Declare only `vfs.write` when the skill both produces and inspects its own files.
+`vfs.write` automatically implies the read methods on the same scope — the skill's own workspace folder is already the privacy boundary, withholding introspection of the skill's own output gives no security gain. Declare only `vfs.write` when the skill both produces and inspects its own files.
 
 ### Methods
 
@@ -257,7 +258,7 @@ All paths are **relative** to the skill's per-session workspace at `/workspaces/
 | `readdir(rel)` | Returns `string[]` of entry names. |
 | `stat(rel)` | Returns `{ size, mtimeMs, isFile, isDirectory }` — note `isFile` / `isDirectory` are **booleans**, not methods (unlike Node `fs.Stats`). |
 | `exists(rel)` | Boolean. |
-| `unlink(rel)` | Delete a file. No recursive delete in v1 — call `unlink` on each leaf if you need to. |
+| `unlink(rel)` | Delete a file. Directories (including `cwd` itself, e.g. `unlink('.')`) are rejected with an error — there is no recursive delete in v1, so call `unlink` on each leaf file. |
 
 ### Inline images in the agent's response
 
@@ -273,6 +274,31 @@ module.exports = `![cat](#${vfs.cwd}/${filename})`;
 
 The renderer handles loading state, broken paths (red warning card), unsupported MIME types, and files larger than 30 MB (falls back to a "open in VFS browser" link). Use this pattern instead of base64-encoding binary into the return value.
 
+## `skillData` (persistent data, `vfs.data`)
+
+When `vfs.data` is declared, the `skillData` global is available. It has exactly the same methods and argument rules as `vfs` (table above), but its root is the skill's own **persistent data folder** at `~/.cebian/skills-data/<skillName>/` (absolute root exposed as the read-only string `skillData.cwd`, e.g. `/home/user/.cebian/skills-data/<skillName>`):
+
+```js
+// Load state written by an earlier run — possibly in a different chat session.
+let state = { runs: 0 };
+if (await skillData.exists('state.json')) {
+  state = JSON.parse(await skillData.readFile('state.json', 'utf8'));
+}
+state.runs += 1;
+await skillData.writeFile('state.json', JSON.stringify(state));
+module.exports = state;
+```
+
+### Scope and lifecycle
+
+- Every `run_skill` call executes in its own fresh sandbox, so script-level variables never survive between runs — `skillData` is the way to keep state.
+- Files persist across sessions: deleting a chat session does **not** touch them. The folder already exists when the script starts (empty on first run), so `skillData.readdir('.')` never fails with ENOENT.
+- Each skill only sees its own folder. Absolute paths, `~`-prefixed paths, and any `..` segment that would escape the folder are rejected, same as `vfs`. Two skills writing `state.json` never overwrite each other.
+- `vfs.data` is a single token that grants **both** read and write methods. It does not grant `vfs` (the session workspace), and `vfs.read` / `vfs.write` do not grant `skillData`. Declare both when the skill needs both.
+- Deleting the skill does **not** delete its data folder, and the user's "Always allow" grant is revoked when the skill is deleted. A skill later installed **under the same folder name** sees the old data but must be authorized again before it can run.
+- The folder is included in backups under "Skills & prompts". Users can inspect or clear it from the VFS browser.
+- Keep secrets out of it unless the user explicitly asks for that — the folder is plain-text VFS storage, readable by the agent's file tools.
+
 ## User permission flow
 
 The first time `run_skill` is asked to run a script for a skill that declares any `metadata.permissions`, the run pauses for the user's authorization **before the script executes** — this is automatic, the agent does not manage it:
@@ -281,17 +307,19 @@ The first time `run_skill` is asked to run a script for a skill that declares an
 2. "Allow once" runs the script this time without persisting. "Always allow" runs it and persists the grant in `chrome.storage.local` under `skillGrants[<skillName>]`.
 3. "Deny" (or the user sending a new message instead of answering) blocks the run; `run_skill` returns an **error result** saying permission was not granted. Do not retry the same call after a denial.
 4. The grant is keyed to the exact permission set. If the skill is later edited to declare a different permission set (added or removed), the next call re-prompts.
+5. Deleting a skill revokes its grant. Installing a skill under the same folder name later (import, manual creation, rename) always re-prompts, even if it declares the same permissions. Restoring a backup that brings in the skill's files or its `skillData` folder also re-prompts.
 
 Skills with no `metadata.permissions` skip this flow entirely and run immediately.
 
 ## Errors
 
 - Calling a method outside the whitelist for a permitted namespace (e.g. `chrome.tabs.foo()` when `tabs` is allowed but `foo` is not): the call returns a `Promise` that rejects with an error from the background — it is **not** a synchronous `TypeError`. `await` it inside `try/catch`.
-- Calling a namespace not declared in `metadata.permissions`: `chrome.<that-namespace>` is `undefined`, so the call throws a synchronous `TypeError: undefined is not an object` (or similar). Same for `executeInPage`, `bgFetch`, `vfs` when their permission is missing.
+- Calling a namespace not declared in `metadata.permissions`: `chrome.<that-namespace>` is `undefined`, so the call throws a synchronous `TypeError: undefined is not an object` (or similar). Same for `executeInPage`, `bgFetch`, `vfs`, `skillData` when their permission is missing.
 - Page-side exceptions inside `executeInPage`: returned as the string `Error: <message>` (not thrown).
 - `bgFetch` URL doesn't match any declared pattern: the returned Promise rejects with `URL "..." not allowed by bgFetch patterns. Declared: ...`. `await` inside `try/catch` to handle.
 - `bgFetch` network error / AbortError: rejected Promise, same as native `fetch`. HTTP 4xx/5xx do **not** reject — inspect `resp.ok` / `resp.status`.
-- `vfs` path traversal attempt (`../escape`, `/abs/path`, `~/foo`): the returned Promise rejects with `vfs path ... escapes skill workspace` or `... must be relative to skill workspace`. `await` inside `try/catch` to handle.
+- `vfs` / `skillData` path traversal attempt (`../escape`, `/abs/path`, `~/foo`): the returned Promise rejects with `vfs path escapes vfs.cwd: ...` / `skillData path must be relative to skillData.cwd, got: ...` (or similar). `await` inside `try/catch` to handle.
+- `vfs` / `skillData` `writeFile` / `mkdir` with a backslash or control character in the path (backups can't store such names): rejects with `<api>.<method>: file names may not contain backslashes or control characters, got: ...`. Use `/` to separate folders.
 - `vfs.writeFile` with an unsupported data type (e.g. `Blob`): rejected Promise with an actionable message naming the conversion to do (`new Uint8Array(await blob.arrayBuffer())`).
 - Sandbox-side exceptions: thrown out of the script, surfaced to the agent as `Script execution error: <message>`.
 

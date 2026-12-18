@@ -11,6 +11,7 @@
  */
 import FS from '@isomorphic-git/lightning-fs';
 import { CEBIAN_HOME, WORKSPACES_ROOT } from './vfs-paths';
+import { isExtensionPageSender } from '@/lib/ipc/sender';
 
 // Lazy-initialized singleton — defers IndexedDB connection until first use.
 let _pfs: FS.PromisifiedFS | null = null;
@@ -23,7 +24,7 @@ function pfs(): FS.PromisifiedFS {
 
 const DEFAULT_DIRS = [
   '/home', '/home/user', CEBIAN_HOME,
-  `${CEBIAN_HOME}/skills`, `${CEBIAN_HOME}/prompts`, `${CEBIAN_HOME}/memories`,
+  `${CEBIAN_HOME}/skills`, `${CEBIAN_HOME}/skills-data`, `${CEBIAN_HOME}/prompts`, `${CEBIAN_HOME}/memories`,
   WORKSPACES_ROOT,
 ];
 let _bootstrapPromise: Promise<void> | null = null;
@@ -106,12 +107,13 @@ export function isSafeRelPath(p: string): boolean {
  *  文件写入，清空时也只清「内容」、保留目录节点本身。目前这条约束由 backup 恢复链路
  *  （`planVfsWrites` / `restoreVfs`）强制执行；vfs.ts 的底层 mutator（writeFile / rm /
  *  rename）并不内建此守卫，调用方若要新增「会破坏结构根」的操作需自行参考此清单。以后
- *  新增结构目录只改这一处。值为 normalizePath 后的绝对路径，与 backup 的分类根（技能 /
+ *  新增结构目录只改这一处。值为 normalizePath 后的绝对路径，与 backup 的分类根（技能 / 技能数据 /
  *  提示词 / 工作区）一致。 */
 export const PROTECTED_VFS_ROOTS: readonly string[] = [
   '/',
   WORKSPACES_ROOT,
   `${CEBIAN_HOME}/skills`,
+  `${CEBIAN_HOME}/skills-data`,
   `${CEBIAN_HOME}/prompts`,
 ];
 
@@ -188,22 +190,34 @@ function emitChange(event: VfsChangeEvent): void {
   }
 }
 
+/**
+ * 校验一条跨上下文 VFS 广播，合法则返回其中的变更事件，否则返回 null。
+ *
+ * 只认本扩展自身页面 / 后台 / 离屏文档发来的广播（`isExtensionPageSender`），并检查事件
+ * 形状。订阅者会据此做有副作用的事（后台在技能被删时撤权），不能让内容脚本伪造一条删除
+ * 事件就触发。
+ */
+export function readVfsBroadcast(msg: unknown, sender: chrome.runtime.MessageSender): VfsChangeEvent | null {
+  const m = msg as Partial<VfsBroadcastMessage> | null;
+  if (m?.type !== MSG_TYPE || !isExtensionPageSender(sender)) return null;
+  const event = m.event as Partial<{ kind: unknown; path: unknown; oldPath: unknown }> | undefined;
+  if (!event || typeof event.path !== 'string') return null;
+  if (event.kind === 'write' || event.kind === 'delete') return { kind: event.kind, path: event.path };
+  if (event.kind === 'rename' && typeof event.oldPath === 'string') {
+    return { kind: 'rename', path: event.path, oldPath: event.oldPath };
+  }
+  return null;
+}
+
 // Bridge: receive cross-context broadcasts and re-emit them locally so
 // the rest of this module looks single-context. Registered exactly once
 // per realm — ES modules are evaluated at most once. In MV3 SW the
 // listener registers during top-level boot, BEFORE Chrome dispatches
 // any pending wake-up message, so no broadcast is lost.
 try {
-  chrome.runtime.onMessage.addListener((msg: unknown) => {
-    const m = msg as Partial<VfsBroadcastMessage> | null;
-    if (
-      m?.type === MSG_TYPE &&
-      m.event &&
-      typeof m.event.kind === 'string' &&
-      typeof m.event.path === 'string'
-    ) {
-      emitLocal(m.event);
-    }
+  chrome.runtime.onMessage.addListener((msg: unknown, sender) => {
+    const event = readVfsBroadcast(msg, sender);
+    if (event) emitLocal(event);
     return false; // We never reply; don't hold the channel open.
   });
 } catch {
@@ -460,6 +474,50 @@ async function walkFiles(rootPath: string): Promise<VfsFileEntry[]> {
   return out;
 }
 
+/** 要在这个路径新建什么：除 symlink 外，据此决定哪些已存在的前缀必须是目录。
+ *  - `'file'`：除末段外都必须是目录；
+ *  - `'directory'`：末段也必须是目录。 */
+type CreateTarget = 'file' | 'directory';
+
+interface UnsafePathPrefix {
+  /** 出问题的已存在前缀（规范化绝对路径）。 */
+  path: string;
+  reason: 'symlink' | 'notDirectory';
+}
+
+/**
+ * 从根开始逐级 `lstat`，返回 `path` 上第一个出问题的已存在前缀，没有则返回 null：
+ * - 任何一段是 symlink → `symlink`。lightning-fs 的 readFile / writeFile 会跟随路径上的
+ *   链接，纯字符串 containment 防不住「作用域内一个指向外部的链接」。逐级检查（而非只查
+ *   末段）是因为 lstat 只对末段不跟随、中间段照样跟随。
+ * - 传了 `creating` 时，要求是目录的段却是文件 → `notDirectory`（ENOTDIR 语义）。
+ *   lightning-fs 允许在文件 `state` 「下面」再写 `state/x`，这样的文件备份收不进去，
+ *   之后删掉 `state` 还会连带删掉它。
+ * 遇到不存在的前缀即停止：后续段都不存在，写入时会被建成普通目录。
+ */
+async function findUnsafePathPrefix(
+  path: string,
+  creating?: CreateTarget,
+): Promise<UnsafePathPrefix | null> {
+  await ensureDefaults();
+  const parts = normalizePath(path).split('/').filter(Boolean);
+  let current = '';
+  for (let i = 0; i < parts.length; i++) {
+    current += '/' + parts[i];
+    let st: Awaited<ReturnType<FS.PromisifiedFS['lstat']>>;
+    try {
+      st = await pfs().lstat(current);
+    } catch (e: any) {
+      if (e?.code === 'ENOENT') return null;
+      throw e;
+    }
+    if (st.isSymbolicLink()) return { path: current, reason: 'symlink' };
+    const mustBeDirectory = creating === 'directory' || (creating === 'file' && i < parts.length - 1);
+    if (mustBeDirectory && !st.isDirectory()) return { path: current, reason: 'notDirectory' };
+  }
+  return null;
+}
+
 // ─── Public API (fs/promises-like) ───
 
 // Typed wrappers instead of .bind() to preserve overload signatures
@@ -522,5 +580,6 @@ export const vfs = {
   copyFile,
   copyDir,
   walkFiles,
+  findUnsafePathPrefix,
   onChange,
 };

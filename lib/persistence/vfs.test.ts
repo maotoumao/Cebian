@@ -2,17 +2,18 @@
 // 第一次 IO 发生在测试体内，但仍按同类测试文件的惯例放在首行）。
 import 'fake-indexeddb/auto';
 import { describe, it, expect } from 'vitest';
-import { PROTECTED_VFS_ROOTS, isProtectedVfsRoot, vfs } from '@/lib/persistence/vfs';
+import { PROTECTED_VFS_ROOTS, isProtectedVfsRoot, readVfsBroadcast, vfs } from '@/lib/persistence/vfs';
 
 // 前半部分：受保护根是 VFS 层的结构不变量，恢复 / 清空必须保证它们恒为目录，只覆盖
 // 纯谓词。后半部分（copyDir）驱动真实 lightning-fs。
 describe('PROTECTED_VFS_ROOTS', () => {
-  it('涵盖 VFS 根、工作区、技能、提示词四个结构根', () => {
+  it('涵盖 VFS 根、工作区、技能、技能数据、提示词五个结构根', () => {
     expect([...PROTECTED_VFS_ROOTS].sort()).toEqual(
       [
         '/',
         '/home/user/.cebian/prompts',
         '/home/user/.cebian/skills',
+        '/home/user/.cebian/skills-data',
         '/workspaces',
       ].sort(),
     );
@@ -68,5 +69,31 @@ describe('vfs.copyDir', () => {
   it('源目录不存在 → no-op，不创建 dest', async () => {
     await vfs.copyDir('/workspaces/does-not-exist', '/workspaces/dst-b');
     expect(await vfs.exists('/workspaces/dst-b')).toBe(false);
+  });
+});
+
+describe('readVfsBroadcast — 跨上下文 VFS 广播的来源与形状校验', () => {
+  const page = (): chrome.runtime.MessageSender => ({ id: chrome.runtime.id, url: chrome.runtime.getURL('/sidepanel.html') });
+  const msg = (event: unknown) => ({ type: 'cebian:vfs:change', event });
+
+  it('扩展自身页面发来的合法事件被接受', () => {
+    expect(readVfsBroadcast(msg({ kind: 'delete', path: '/a' }), page())).toEqual({ kind: 'delete', path: '/a' });
+    expect(readVfsBroadcast(msg({ kind: 'rename', path: '/b', oldPath: '/a' }), page())).toEqual({
+      kind: 'rename', path: '/b', oldPath: '/a',
+    });
+  });
+
+  it('内容脚本 / 其它扩展 / 缺 url 的来源伪造的删除事件被丢弃', () => {
+    const event = msg({ kind: 'delete', path: '/home/user/.cebian/skills/demo' });
+    expect(readVfsBroadcast(event, { id: chrome.runtime.id, url: 'https://evil.example/' })).toBeNull();
+    expect(readVfsBroadcast(event, { id: 'other-extension', url: chrome.runtime.getURL('/x.html') })).toBeNull();
+    expect(readVfsBroadcast(event, { id: chrome.runtime.id })).toBeNull();
+  });
+
+  it('畸形事件被丢弃', () => {
+    expect(readVfsBroadcast(msg({ kind: 'nuke', path: '/a' }), page())).toBeNull();
+    expect(readVfsBroadcast(msg({ kind: 'rename', path: '/a' }), page())).toBeNull();
+    expect(readVfsBroadcast(msg({ kind: 'delete', path: 1 }), page())).toBeNull();
+    expect(readVfsBroadcast({ type: 'other', event: { kind: 'delete', path: '/a' } }, page())).toBeNull();
   });
 });

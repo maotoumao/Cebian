@@ -11,6 +11,7 @@ import { setupMobileEmulation } from './mobile-emulation';
 import { setupMcpOriginRules } from './mcp/origin-rules';
 import { seedDevStorage } from './providers/dev-seed';
 import { registerBackupHandler } from './chat/backup-handler';
+import { setupSkillGrantRevocation } from './agent/skill-grant-revocation';
 import { setupPageActions } from '@/lib/page-actions/manager';
 import { runPageActionStream, materializeHandoff } from './page-actions/runner';
 import { setupPageSummary } from './page-summary';
@@ -42,6 +43,9 @@ export default defineBackground(() => {
 
   // 注册备份 IPC 响应器（会话采集 / 写回；Dexie 唯一写者经此转发）。
   registerBackupHandler();
+
+  // 技能被删除 / 移走时撤销其「始终允许」授权，防止之后同名重装的技能继承旧授权。
+  setupSkillGrantRevocation();
 
   // 注册页面交互（悬浮球 / 划词工具条）的 runtime 消息处理器。
   setupPageActions({

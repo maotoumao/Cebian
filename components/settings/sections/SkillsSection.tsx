@@ -18,6 +18,7 @@ import {
   type SkillImportResult,
 } from '@/lib/ai-config/skill-transfer';
 import { showDialog } from '@/lib/ui/dialog';
+import { showGrantCleanupRetry } from '@/lib/ui/skill-grant-cleanup';
 import { vfs, normalizePath } from '@/lib/persistence/vfs';
 import { downloadFile } from '@/lib/utils';
 import type { SettingsOutletContext } from '@/components/settings/SettingsLayout';
@@ -79,6 +80,8 @@ export function SkillsSection() {
         case 'tooManyFiles':      return t('errors.skillPackage.tooManyFiles');
         case 'missingEntry':      return t('errors.skillPackage.missingEntry');
         case 'parseFrontmatter':  return t('errors.skillPackage.parseFrontmatter');
+        case 'grantRevokeFailed': return t('errors.skillPackage.grantRevokeFailed');
+        case 'grantCleanupFailed': return t('errors.skillPackage.grantCleanupFailed');
         case 'unsafePath':            return t('errors.skillPackage.unsafePath', [arg]);
         case 'unsupportedPermission': return t('errors.skillPackage.unsupportedPermission', [arg]);
         case 'invalidName':           return t('errors.skillPackage.invalidName', [arg]);
@@ -130,6 +133,16 @@ export function SkillsSection() {
     }
   }, []);
 
+  /** 导入失败的提示。技能已写入、只是旧授权清理失败时，刷新文件树并提供「重试清理」。 */
+  const handleImportError = useCallback((err: unknown) => {
+    if (err instanceof SkillPackageError && err.code === 'grantCleanupFailed' && err.skillNames) {
+      workspaceRef.current?.refresh();
+      showGrantCleanupRetry(formatError(err), err.skillNames);
+      return;
+    }
+    toast.error(formatError(err));
+  }, [formatError]);
+
   const handleImportFile = useCallback(async (file: File) => {
     try {
       const preview = await inspectSkillPackage(file);
@@ -137,12 +150,12 @@ export function SkillsSection() {
         blob: file,
         preview,
         onImported: handleImported,
-        onError: (err) => toast.error(formatError(err)),
+        onError: handleImportError,
       });
     } catch (err) {
       toast.error(formatError(err));
     }
-  }, [formatError, handleImported]);
+  }, [formatError, handleImported, handleImportError]);
 
   const handleImportClick = useCallback(() => {
     // Reset the input so re-picking the same file still fires onChange.

@@ -48,7 +48,7 @@ import { vfs, normalizePath, isJunkPath, isSafeRelPath } from '@/lib/persistence
 import { CEBIAN_SKILLS_DIR, SKILL_ENTRY_FILE } from '@/lib/persistence/vfs-paths';
 import { parseFrontmatter } from '@/lib/content/frontmatter';
 import { isPermissionAllowed } from '@/lib/tools/permissions';
-import { clearSkillGrant } from './skill-grants';
+import { revokeSkillGrants } from './skill-grants-channel';
 
 // ─── Limits ───
 
@@ -113,9 +113,16 @@ export class SkillPackageError extends Error {
       | 'unsupportedPermission'
       | 'invalidName'
       | 'reservedName'
-      | 'parseFrontmatter',
+      | 'parseFrontmatter'
+      // 写入前撤销同名技能授权失败（后台不可达等），未写入任何技能
+      | 'grantRevokeFailed'
+      // 技能已写入，但写入后的撤权失败；UI 只对 `skillNames` 重试撤权
+      | 'grantCleanupFailed',
     /** Optional positional placeholder ($1) for the i18n string. */
     readonly arg?: string,
+    /** `grantCleanupFailed` 时实际写入的目标技能名：重试只需对它们调用 `revokeSkillGrants`，
+     *  不要重新导入（重命名导入时目标名与原名不同，重新导入会再生成一份）。 */
+    readonly skillNames?: readonly string[],
   ) {
     super(`SkillPackageError(${code})${arg ? `: ${arg}` : ''}`);
     this.name = 'SkillPackageError';
@@ -337,7 +344,6 @@ function parsePackage(blob: ArrayBuffer): ParsedPackage {
  */
 export async function inspectSkillPackage(blob: Blob): Promise<SkillImportPreview> {
   const parsed = parsePackage(await blob.arrayBuffer());
-  const skillsRoot = normalizePath(CEBIAN_SKILLS_DIR);
   const items: SkillImportPreviewItem[] = [];
 
   for (const [zipDirName, fileMap] of parsed.perSkill) {
@@ -353,16 +359,12 @@ export async function inspectSkillPackage(blob: Blob): Promise<SkillImportPrevie
     const sourceDirName = zipDirName || fm.name || 'imported-skill';
     assertSkillName(sourceDirName);
 
-    const conflicts = await vfs.exists(`${skillsRoot}/${sourceDirName}`);
-    const targetDirName = conflicts
-      ? await uniqueSkillName(skillsRoot, sourceDirName)
-      : sourceDirName;
-
     const fileEntries = Array.from(fileMap.entries());
     items.push({
       sourceDirName,
-      targetDirName,
-      conflicts,
+      // 目标名与冲突标记在循环后统一规划（与实际导入共用 planImportTargets）
+      targetDirName: sourceDirName,
+      conflicts: false,
       name: fm.name || sourceDirName,
       description: fm.description,
       permissions: fm.permissions,
@@ -372,6 +374,13 @@ export async function inspectSkillPackage(blob: Blob): Promise<SkillImportPrevie
     });
   }
 
+  // 预览展示「重命名」策略下的目标名；与 importSkillPackage 用同一份规划，预告名 = 实际名。
+  const plan = planImportTargets(items.map((it) => it.sourceDirName), await listSkillDirNames(), 'rename');
+  plan.forEach((target, i) => {
+    items[i].targetDirName = target.targetDirName;
+    items[i].conflicts = target.conflicts;
+  });
+
   return { packageType: parsed.packageType, items, warnings: parsed.warnings };
 }
 
@@ -380,9 +389,10 @@ export async function inspectSkillPackage(blob: Blob): Promise<SkillImportPrevie
  * the user reviewed in the preview is the same one written to disk — we
  * never trust a stale `SkillImportPreview` object), then writes files.
  *
- * On `overwrite`, the existing directory is removed AND the stored "always
- * allow" permission grant for that name is cleared, forcing the user to
- * re-confirm before any new script can run with elevated permissions.
+ * 所有目标名下的「始终允许」授权都会被撤销（覆盖导入时现存的技能，以及此前装过、已删除的
+ * 同名技能），新装的脚本要用户重新确认后才能以申请的权限运行。撤权由后台执行：写入前
+ * 批量撤一次，失败即整体中止、本地不动（`grantRevokeFailed`）；全部写完后再撤一次，作废
+ * 写入期间旧技能被点出的授权，这一步失败单独报 `grantCleanupFailed`。
  */
 export async function importSkillPackage(
   blob: Blob,
@@ -413,26 +423,38 @@ export async function importSkillPackage(
     validated.push({ zipDirName, fileMap, sourceDirName });
   }
 
-  for (const { fileMap, sourceDirName } of validated) {
-    let targetDirName = sourceDirName;
-    let overwritten = false;
-    const sourceExists = await vfs.exists(`${skillsRoot}/${sourceDirName}`);
-    if (sourceExists) {
-      if (options.conflictStrategy === 'overwrite') {
-        await vfs.rm(`${skillsRoot}/${sourceDirName}`, { recursive: true, force: true });
-        await clearSkillGrant(sourceDirName);
-        overwritten = true;
-      } else {
-        targetDirName = await uniqueSkillName(skillsRoot, sourceDirName);
-      }
-    }
+  // 先定下全部目标名（与预览共用 planImportTargets），再统一撤权、写入。
+  const plan = planImportTargets(validated.map((v) => v.sourceDirName), await listSkillDirNames(), options.conflictStrategy);
+  const planned = plan.map((target, i) => ({ ...target, fileMap: validated[i].fileMap }));
+  const targets = planned.map((p) => p.targetDirName);
 
-    const targetAbs = `${skillsRoot}/${targetDirName}`;
-    await vfs.mkdir(targetAbs, { recursive: true });
-    for (const [rel, bytes] of fileMap) {
-      await vfs.writeFile(`${targetAbs}/${rel}`, bytes);
+  try {
+    await revokeSkillGrants(targets);
+  } catch (err) {
+    throw new SkillPackageError('grantRevokeFailed', err instanceof Error ? err.message : String(err));
+  }
+
+  try {
+    for (const { fileMap, sourceDirName, targetDirName, overwrite } of planned) {
+      if (overwrite) await vfs.rm(`${skillsRoot}/${sourceDirName}`, { recursive: true, force: true });
+      const targetAbs = `${skillsRoot}/${targetDirName}`;
+      await vfs.mkdir(targetAbs, { recursive: true });
+      for (const [rel, bytes] of fileMap) {
+        await vfs.writeFile(`${targetAbs}/${rel}`, bytes);
+      }
+      installed.push({ targetDirName, overwritten: overwrite });
     }
-    installed.push({ targetDirName, overwritten });
+  } catch (err) {
+    // 写入中途失败（部分技能已写入）也要再撤一次；撤权失败只记日志，报原始写入错误。
+    await revokeSkillGrants(targets).catch((revokeErr: unknown) =>
+      console.warn('[skill-transfer] failed to revoke skill grants after a failed import:', revokeErr),
+    );
+    throw err;
+  }
+  try {
+    await revokeSkillGrants(targets);
+  } catch (err) {
+    throw new SkillPackageError('grantCleanupFailed', err instanceof Error ? err.message : String(err), targets);
   }
 
   return { installed };
@@ -441,15 +463,17 @@ export async function importSkillPackage(
 // ─── Naming ───
 
 /**
- * Find a free `<base>` / `<base>-1` / ... name under `dir`. Mirrors the
+ * Find a free `<base>` / `<base>-1` / ... name. Mirrors the
  * scheme used by `createSkillTemplate` so import collisions and "new
  * skill" collisions look the same to the user.
  *
  * `base` is truncated (and any resulting trailing hyphen trimmed) to leave
  * room for a `-NNN` suffix without overflowing the 64-char skill-name cap.
+ *
+ * `isTaken` 判断一个名字是否已被占用（本地已有，或本次导入已规划给别的技能）。
  */
-export async function uniqueSkillName(dir: string, base: string): Promise<string> {
-  if (!(await vfs.exists(`${dir}/${base}`))) return base;
+function uniqueSkillName(base: string, isTaken: (name: string) => boolean): string {
+  if (!isTaken(base)) return base;
   // Reserve up to 4 chars for `-N` ... `-999`; trim trailing hyphen so the
   // result still satisfies SKILL_NAME_RE.
   const MAX_BASE_LEN = 60;
@@ -458,9 +482,48 @@ export async function uniqueSkillName(dir: string, base: string): Promise<string
   if (!safeBase) safeBase = 'imported-skill';
   for (let n = 1; n < 1000; n++) {
     const candidate = `${safeBase}-${n}`;
-    if (!(await vfs.exists(`${dir}/${candidate}`))) return candidate;
+    if (!isTaken(candidate)) return candidate;
   }
   // 1000 collisions on the same base name is a runaway script, not a real
   // user. Fall back to a UUID-suffixed name rather than spinning forever.
   return `${safeBase}-${crypto.randomUUID().slice(0, 8)}`;
 }
+
+/** 一个待导入技能的落地规划。 */
+interface ImportTarget {
+  sourceDirName: string;
+  targetDirName: string;
+  /** 本地已有同名技能。 */
+  conflicts: boolean;
+  /** 覆盖本地同名技能（`overwrite` 策略且有冲突）。 */
+  overwrite: boolean;
+}
+
+/**
+ * 规划一批技能的目标文件夹名（纯函数）。预览与实际导入共用，保证预告的名字就是最终写入
+ * 的名字。冲突时 `rename` 策略改名为 `<名>-N`，`overwrite` 策略沿用原名并覆盖。包内各技能
+ * 的原名先全部占位，改名生成的 `foo-1` 不会撞上包里另一个叫 `foo-1` 的技能。
+ */
+function planImportTargets(
+  sourceDirNames: string[],
+  existing: ReadonlySet<string>,
+  strategy: ConflictStrategy,
+): ImportTarget[] {
+  const taken = new Set([...existing, ...sourceDirNames]);
+  return sourceDirNames.map((sourceDirName) => {
+    const conflicts = existing.has(sourceDirName);
+    const overwrite = conflicts && strategy === 'overwrite';
+    const targetDirName = conflicts && !overwrite ? uniqueSkillName(sourceDirName, (n) => taken.has(n)) : sourceDirName;
+    taken.add(targetDirName);
+    return { sourceDirName, targetDirName, conflicts, overwrite };
+  });
+}
+
+/** 技能根目录下现有的条目名（目录或文件都算占用）；根目录不存在时为空。 */
+async function listSkillDirNames(): Promise<Set<string>> {
+  const skillsRoot = normalizePath(CEBIAN_SKILLS_DIR);
+  if (!(await vfs.exists(skillsRoot))) return new Set();
+  return new Set(await vfs.readdir(skillsRoot));
+}
+
+export { planImportTargets };

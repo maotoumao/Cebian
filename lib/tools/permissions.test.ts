@@ -3,8 +3,12 @@ import {
   parsePermission,
   isPermissionAllowed,
   classifyPermission,
+  PERMISSION_VOCABULARY_VERSION,
+  permissionIntroducedIn,
   grantsChromeNamespace,
   grantsPageExec,
+  grantsWorkspaceVfs,
+  grantsSkillData,
   type Permission,
 } from '@/lib/tools/permissions';
 
@@ -13,6 +17,7 @@ describe('parsePermission — 原始 token → 判别联合', () => {
     expect(parsePermission('page.executeJs')).toEqual({ kind: 'pageExecuteJs' });
     expect(parsePermission('vfs.read')).toEqual({ kind: 'vfsRead' });
     expect(parsePermission('vfs.write')).toEqual({ kind: 'vfsWrite' });
+    expect(parsePermission('vfs.data')).toEqual({ kind: 'vfsData' });
   });
 
   it('bare bgFetch / 带 pattern 的 bgFetch', () => {
@@ -39,6 +44,8 @@ describe('parsePermission — 原始 token → 判别联合', () => {
     expect(parsePermission('totally.unknown')).toBeNull();
     expect(parsePermission('')).toBeNull();
     expect(parsePermission('vfs')).toBeNull();
+    expect(parsePermission('vfs.Data')).toBeNull();
+    expect(parsePermission('vfs.data:foo')).toBeNull();
   });
 });
 
@@ -47,6 +54,7 @@ describe('isPermissionAllowed — 运行时是否允许', () => {
     expect(isPermissionAllowed('page.executeJs')).toBe(true);
     expect(isPermissionAllowed('vfs.read')).toBe(true);
     expect(isPermissionAllowed('vfs.write')).toBe(true);
+    expect(isPermissionAllowed('vfs.data')).toBe(true);
     expect(isPermissionAllowed('bgFetch')).toBe(true);
     expect(isPermissionAllowed('bgFetch:https://api.example.com/*')).toBe(true);
   });
@@ -75,6 +83,7 @@ describe('classifyPermission — 敏感分类', () => {
   it('vfs.* / bgFetch 为 normal', () => {
     expect(classifyPermission('vfs.read')).toBe('normal');
     expect(classifyPermission('vfs.write')).toBe('normal');
+    expect(classifyPermission('vfs.data')).toBe('normal');
     expect(classifyPermission('bgFetch')).toBe('normal');
     expect(classifyPermission('bgFetch:https://api.example.com/*')).toBe('normal');
   });
@@ -91,6 +100,7 @@ describe('穷尽守卫 — 每个 kind 都被分类覆盖', () => {
     pageExecuteJs: 'page.executeJs',
     vfsRead: 'vfs.read',
     vfsWrite: 'vfs.write',
+    vfsData: 'vfs.data',
     bgFetch: 'bgFetch',
     chrome: 'chrome.cookies',
   };
@@ -100,6 +110,9 @@ describe('穷尽守卫 — 每个 kind 都被分类覆盖', () => {
       const perm = parsePermission(raw);
       expect(perm?.kind).toBe(kind);
       expect(['sensitive', 'normal']).toContain(classifyPermission(raw));
+      const introduced = permissionIntroducedIn(raw);
+      expect(introduced).toBeGreaterThanOrEqual(0);
+      expect(introduced).toBeLessThanOrEqual(PERMISSION_VOCABULARY_VERSION);
     }
   });
 });
@@ -119,5 +132,32 @@ describe('grantsChromeNamespace / grantsPageExec — per-run 能力反查', () =
     expect(grantsPageExec(['page.executeJs'])).toBe(true);
     expect(grantsPageExec(['vfs.read', 'chrome.tabs'])).toBe(false);
     expect(grantsPageExec([])).toBe(false);
+  });
+});
+
+describe('permissionIntroducedIn — 词汇版本登记', () => {
+  it('vfs.data 在版本 1 引入，其余既有 token 为 0', () => {
+    expect(permissionIntroducedIn('vfs.data')).toBe(1);
+    expect(permissionIntroducedIn('vfs.read')).toBe(0);
+    expect(permissionIntroducedIn('vfs.write')).toBe(0);
+    expect(permissionIntroducedIn('page.executeJs')).toBe(0);
+    expect(permissionIntroducedIn('bgFetch:https://a.com/*')).toBe(0);
+    expect(permissionIntroducedIn('chrome.tabs')).toBe(0);
+    expect(permissionIntroducedIn('totally.unknown')).toBe(0);
+  });
+});
+
+describe('grantsWorkspaceVfs / grantsSkillData — 两个 vfs 作用域互不相通', () => {
+  it('grantsWorkspaceVfs 只认 vfs.read / vfs.write', () => {
+    expect(grantsWorkspaceVfs(['vfs.read'])).toBe(true);
+    expect(grantsWorkspaceVfs(['vfs.write'])).toBe(true);
+    expect(grantsWorkspaceVfs(['vfs.data'])).toBe(false);
+    expect(grantsWorkspaceVfs([])).toBe(false);
+  });
+
+  it('grantsSkillData 只认 vfs.data', () => {
+    expect(grantsSkillData(['vfs.data'])).toBe(true);
+    expect(grantsSkillData(['vfs.read', 'vfs.write'])).toBe(false);
+    expect(grantsSkillData([])).toBe(false);
   });
 });

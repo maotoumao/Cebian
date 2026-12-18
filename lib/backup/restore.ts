@@ -7,12 +7,30 @@ import { unpackArchive, readManifest, type BackupBundle } from './archive';
 import { restoreStorage, type StorageRestoreResult } from './sources/storage';
 import { restoreSessions, type ApplySessionsResult } from './sources/sessions';
 import { restoreVfs, type VfsRestoreResult } from './sources/vfs';
-import { PAYLOAD_FILES, sessionIdFromFileKey, SKILLS_PROMPTS_ROOTS, MEMORIES_ROOTS } from './payload-format';
+import {
+  PAYLOAD_FILES,
+  sessionIdFromFileKey,
+  SKILLS_PROMPTS_ROOTS,
+  MEMORIES_ROOTS,
+  restorableRoots,
+  declaredRoots,
+  isVfsKey,
+  vfsKeyToPath,
+  isUnderAnyRoot,
+} from './payload-format';
 import { WORKSPACES_ROOT } from '@/lib/persistence/vfs-paths';
+import { revokeSkillGrants } from '@/lib/ai-config/skill-grants-channel';
+import {
+  SKILLS_ROOT,
+  SKILLS_DATA_ROOT,
+  skillNameOfPath,
+  skillNameOfDataPath,
+} from '@/lib/ai-config/skill-paths';
 import {
   BACKUP_FORMAT_VERSION,
   type BackupManifest,
   type RestorePlan,
+  type VfsRootGroup,
 } from './types';
 import { isValidSessionLike, type SessionBackupRecord } from '@/lib/persistence/db';
 
@@ -25,11 +43,21 @@ export interface RestoreResult {
   vfs?: VfsRestoreResult;
 }
 
-/** 恢复失败的本地化错误码。 */
-export type RestoreErrorCode = 'incompatibleVersion' | 'corruptBackup';
+/** 恢复失败的本地化错误码。
+ *  - `grantRevokeFailed`：写入前撤销技能授权失败（后台不可达等），本地数据未改动；
+ *  - `grantCleanupFailed`：数据已写入，但写入后的撤权失败，需要用户重试。 */
+export type RestoreErrorCode = 'incompatibleVersion' | 'corruptBackup' | 'grantRevokeFailed' | 'grantCleanupFailed';
 
 export class RestoreError extends Error {
-  constructor(readonly code: RestoreErrorCode, message?: string) {
+  constructor(
+    readonly code: RestoreErrorCode,
+    message?: string,
+    /** `grantCleanupFailed` 时要重试撤权的目标（技能名列表或 `'all'`）。重试只需对它调用
+     *  `revokeSkillGrants`，不要重新恢复。 */
+    readonly revokeTarget?: string[] | 'all',
+    /** `grantCleanupFailed` 时已完成的恢复结果（数据已写入），UI 据此展示跳过了哪些内容。 */
+    readonly result?: RestoreResult,
+  ) {
     super(message ?? `RestoreError(${code})`);
     this.name = 'RestoreError';
   }
@@ -167,4 +195,30 @@ export async function restoreBackup(
   }
 
   return result;
+}
+
+/**
+ * 恢复会改写技能目录或技能数据目录时，哪些技能的授权要撤销（纯函数）。语义保守：技能的
+ * 代码或数据出现来源不明的变动，就要求用户重新确认。
+ * - 本次恢复的 roots 不含技能根 / 技能数据根 → 不撤
+ * - replace 会清空这些根 → `'all'`
+ * - merge 只可能覆盖备份里出现过的技能 → 备份中技能目录或数据目录出现过的技能名（被
+ *   LWW 跳过的也一并撤销，代价只是下次运行再确认一次）
+ */
+export function skillsReplacedByRestore(
+  fileKeys: string[],
+  roots: string[],
+  strategy: RestorePlan['strategy'],
+): string[] | 'all' {
+  if (!roots.includes(SKILLS_ROOT) && !roots.includes(SKILLS_DATA_ROOT)) return [];
+  if (strategy === 'replace') return 'all';
+  const names = new Set<string>();
+  for (const key of fileKeys) {
+    if (!isVfsKey(key)) continue;
+    const absPath = vfsKeyToPath(key);
+    const name =
+      (isUnderAnyRoot(absPath, roots) && (skillNameOfPath(absPath) ?? skillNameOfDataPath(absPath))) || null;
+    if (name) names.add(name);
+  }
+  return [...names];
 }

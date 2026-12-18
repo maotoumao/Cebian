@@ -60,6 +60,13 @@ module.exports = {
       to: { path: '^lib/browser/debugger-session\\.ts$' },
     },
     {
+      name: 'skill-grants-manager-background-only',
+      severity: 'error',
+      comment: '技能授权只在后台串行写入：只允许后台入口与后台执行的 run-skill 导入写入方；页面侧（备份恢复、技能导入等）须经 skill-grants-channel 请求后台',
+      from: { pathNot: '^entrypoints/background/|^lib/tools/run-skill\\.ts$|\\.test\\.' },
+      to: { path: '^lib/ai-config/skill-grants-manager\\.ts$' },
+    },
+    {
       name: 'content-no-lib-browser',
       severity: 'error',
       comment: 'content script 不得依赖 lib/browser（Chrome / CDP）',
