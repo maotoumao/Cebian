@@ -43,6 +43,17 @@ export interface ModelIdentity {
 
 // ─── Custom providers (OpenAI-compatible) ───
 
+/**
+ * 自定义模型开关思考时的请求参数格式，取值与 pi-ai `OpenAICompletionsCompat.thinkingFormat`
+ * 的同名项一致（这里只开放适合第三方 OpenAI 兼容端点的几种）：
+ * - `openai`：`reasoning_effort`（Ollama、vLLM、LM Studio 等）
+ * - `deepseek`：`thinking: { type: "enabled" | "disabled" }`
+ * - `qwen`：`enable_thinking`（DashScope 等）
+ * - `qwen-chat-template`：`chat_template_kwargs.enable_thinking`（vLLM / SGLang 部署的 Qwen）
+ * - `openrouter`：`reasoning: { effort }`
+ */
+type ThinkingFormat = 'openai' | 'deepseek' | 'qwen' | 'qwen-chat-template' | 'openrouter';
+
 export interface CustomModelDef {
   modelId: string;
   name: string;
@@ -54,6 +65,23 @@ export interface CustomModelDef {
    * 请求便不携带工具（#83）。关闭时才写入这个字段，打开时删掉，老数据与新拉取的模型都按支持处理。
    */
   toolCalling?: boolean;
+  /**
+   * 思考参数格式，只在 `reasoning` 打开时生效。缺省 = 按服务地址自动识别（pi-ai 的检测；
+   * 未知地址落到 openai 格式）。第三方托管的 DeepSeek / Qwen、Ollama 等需要显式指定，
+   * 「关闭思考」才会真正发到服务端（#66）。
+   */
+  thinkingFormat?: ThinkingFormat;
+  /**
+   * 仅 `openai` 格式：关闭思考时发送的 `reasoning_effort` 值（如 `none`）。
+   * 缺省或空白 = 关闭时不发送该字段。
+   */
+  offReasoningEffort?: string;
+  /**
+   * 仅 `deepseek` / `qwen` 格式：开启思考时是否同时发送 `reasoning_effort`。
+   * 设置页选 deepseek / qwen 格式时即写入显式布尔值（pi-ai 对 NVIDIA、Together 等地址自动检测为
+   * 不发送，靠缺省表达「开」会显示与实际不符）；缺省只可能来自旧数据或手改，跟随 pi-ai 自动检测。
+   */
+  supportsReasoningEffort?: boolean;
   contextWindow?: number;
   maxTokens?: number;
 }

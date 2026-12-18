@@ -21,8 +21,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### 新增 / Added
 
 - 新增模型：MiniMax-M4（MiniMax、MiniMax (CN)、OpenCode Go、OpenRouter、Vercel AI Gateway），GLM-5.4（Mistral、OpenCode Go、OpenRouter、Vercel AI Gateway），Step 5（OpenCode Go、OpenRouter、Together AI、Vercel AI Gateway），OpenRouter 的 Claude Mythos 5 / 5.1 / 5.2、GPT-5.6 Cyber 与 Qwen4 35B A3B，NVIDIA NIM 的 Mistral Large 4、Kimi K3.1 Pro、Inkling 2 Mini / Small 与 Nemotron 3.5 Bolt E4B，Xiaomi MiMo Plan (CN) 的 MiMo-V2.6-Pro-UltraSpeed；其余提供商的内置模型列表也同步到了最新
+- 自定义模型开启「推理」后，可以在模型设置里选择「思考参数格式」（OpenAI reasoning_effort、DeepSeek、Qwen · DashScope、Qwen chat template、OpenRouter，默认仍按地址自动识别）：Ollama、vLLM 以及第三方托管的 DeepSeek / Qwen 等选对格式后，把思考档设为「关闭」时会按所选格式向服务端发送关闭思考的参数 ([#66](https://github.com/maotoumao/Cebian/issues/66))
 
 - Added models: MiniMax-M4 (MiniMax, MiniMax (CN), OpenCode Go, OpenRouter, Vercel AI Gateway), GLM-5.4 (Mistral, OpenCode Go, OpenRouter, Vercel AI Gateway), Step 5 (OpenCode Go, OpenRouter, Together AI, Vercel AI Gateway), Claude Mythos 5 / 5.1 / 5.2, GPT-5.6 Cyber and Qwen4 35B A3B on OpenRouter, Mistral Large 4, Kimi K3.1 Pro, Inkling 2 Mini / Small and Nemotron 3.5 Bolt E4B on NVIDIA NIM, and MiMo-V2.6-Pro-UltraSpeed on Xiaomi MiMo Plan (CN); the built-in model lists of the other providers are refreshed too
+- Custom models with Reasoning turned on can now pick a thinking parameter format in their model settings (OpenAI reasoning_effort, DeepSeek, Qwen · DashScope, Qwen chat template or OpenRouter; the default still detects it from the base URL). With the right format, setting thinking to "Off" sends the matching turn-off parameter to Ollama, vLLM and third-party DeepSeek / Qwen hosts ([#66](https://github.com/maotoumao/Cebian/issues/66))
 
 ### 变更 / Changed
 
