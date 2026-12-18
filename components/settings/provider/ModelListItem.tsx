@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 import { Trash2 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -62,6 +62,15 @@ interface TokenDefaults {
 
 interface ModelListItemProps {
   model: CustomModelDef;
+  /** 是否提供「思考参数格式」配置。内置厂商的额外模型关掉——格式由参照模型决定（#68）。 */
+  showThinkingFormat?: boolean;
+  /** 摘要行下方的附加说明（如额外模型的参照模型选择）。 */
+  note?: ReactNode;
+  /**
+   * 上下文窗口 / 最大输出留空时实际采用的值。缺省为自定义模型的默认值；内置厂商的额外模型
+   * 传参照模型的值（#68），占位文字与「非默认」chip 都按它判断。
+   */
+  tokenDefaults?: TokenDefaults;
   onToggleReasoning: (modelId: string) => void;
   onToggleImage: (modelId: string) => void;
   onRemove: (modelId: string) => void;
@@ -72,10 +81,20 @@ interface ModelListItemProps {
 }
 
 /**
- * 自定义 provider 里的单个模型行：摘要行（modelId + 非默认 chip + 推理/多模态开关 +
- * 删除 + 展开箭头）+ 展开后的 context/maxTokens 与工具调用配置。父级用 <Accordion> 包裹一组
+ * 模型列表里的单个模型行（自定义 provider 与内置厂商的额外模型共用）：摘要行（modelId + 非默认
+ * chip + 推理/多模态开关 + 删除 + 展开箭头）+ 可选的附加说明 + 展开后的 context/maxTokens、
+ * 工具调用与（推理模型的）思考参数格式配置。父级用 <Accordion> 包裹一组
  */
-export function ModelListItem({ model, onToggleReasoning, onToggleImage, onRemove, onFieldChange }: ModelListItemProps) {
+export function ModelListItem({
+  model,
+  showThinkingFormat = true,
+  note,
+  tokenDefaults,
+  onToggleReasoning,
+  onToggleImage,
+  onRemove,
+  onFieldChange,
+}: ModelListItemProps) {
   const reasoningId = useId();
   const imageId = useId();
   const ctxId = useId();
@@ -85,10 +104,12 @@ export function ModelListItem({ model, onToggleReasoning, onToggleImage, onRemov
   const offEffortId = useId();
   const sendEffortId = useId();
 
-  const ctxChip = model.contextWindow != null && model.contextWindow !== DEFAULT_CONTEXT_WINDOW
+  const defaultContextWindow = tokenDefaults?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
+  const defaultMaxTokens = tokenDefaults?.maxTokens ?? DEFAULT_MAX_TOKENS;
+  const ctxChip = model.contextWindow != null && model.contextWindow !== defaultContextWindow
     ? formatCompactCount(model.contextWindow)
     : null;
-  const maxChip = model.maxTokens != null && model.maxTokens !== DEFAULT_MAX_TOKENS
+  const maxChip = model.maxTokens != null && model.maxTokens !== defaultMaxTokens
     ? `≤${formatCompactCount(model.maxTokens)}`
     : null;
   const toolsChip = model.toolCalling === false ? t('provider.form.noTools') : null;
@@ -134,6 +155,7 @@ export function ModelListItem({ model, onToggleReasoning, onToggleImage, onRemov
           className="py-0 px-1 flex-none gap-0 hover:no-underline [&>svg]:size-3.5"
         />
       </div>
+      {note}
       <AccordionContent className="pb-2">
         <div className="rounded-md bg-muted/30 p-2 space-y-1.5">
           <div className="grid grid-cols-2 gap-2">
@@ -144,7 +166,9 @@ export function ModelListItem({ model, onToggleReasoning, onToggleImage, onRemov
                 inputMode="numeric"
                 value={model.contextWindow ?? ''}
                 onChange={e => onFieldChange(model.modelId, { contextWindow: parseTokenInput(e.target.value) })}
-                placeholder={t('provider.form.contextWindowPlaceholder')}
+                placeholder={tokenDefaults
+                  ? t('provider.form.tokenDefaultPlaceholder', [String(tokenDefaults.contextWindow)])
+                  : t('provider.form.contextWindowPlaceholder')}
                 className="h-7 text-xs tabular-nums bg-background"
               />
             </div>
@@ -155,7 +179,9 @@ export function ModelListItem({ model, onToggleReasoning, onToggleImage, onRemov
                 inputMode="numeric"
                 value={model.maxTokens ?? ''}
                 onChange={e => onFieldChange(model.modelId, { maxTokens: parseTokenInput(e.target.value) })}
-                placeholder={t('provider.form.maxTokensPlaceholder')}
+                placeholder={tokenDefaults
+                  ? t('provider.form.tokenDefaultPlaceholder', [String(tokenDefaults.maxTokens)])
+                  : t('provider.form.maxTokensPlaceholder')}
                 className="h-7 text-xs tabular-nums bg-background"
               />
             </div>
@@ -227,4 +253,4 @@ export function ModelListItem({ model, onToggleReasoning, onToggleImage, onRemov
   );
 }
 
-export type { ModelFieldPatch };
+export type { ModelFieldPatch, TokenDefaults };

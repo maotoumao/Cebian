@@ -36,6 +36,7 @@ function fakeSession(phase: 'idle' | 'running' | 'preparing', isStreaming = fals
     phase: phase as string,
     modelKey: 'p/m',
     preamble: { systemPrompt: '', tools: [] },
+    treeChain: Promise.resolve() as Promise<void>,
     agent: {
       state: { model: { contextWindow: 100_000 }, thinkingLevel: 'off', messages: [], isStreaming },
       // 与 pi-agent-core 一致：调用时同步读当前的进行中状态
@@ -139,3 +140,130 @@ describe('prompt() 与录制 HAR', () => {
     expect(await vfs.exists(`/workspaces/${SID}`)).toBe(false);
   });
 });
+
+// #68：模型在会话存活期间失效（额外模型被删 / 参照下架），发送前按最新配置重新解析，解析不出就拒绝，
+// 不拿活 agent 缓存的旧模型对象发出去
+describe('同一模型失效后拒绝派发', () => {
+  const TURN = { model: { provider: 'p', modelId: 'm' }, thinkingLevel: 'off' as const };
+  const resolver = () =>
+    vi.spyOn(sessionManager as unknown as { resolveSessionModel: () => Promise<unknown> }, 'resolveSessionModel');
+  // 报错文案走 chrome.i18n：fake-browser 没实现，按 key 原样返回（扩展消息名把 `.` 换成 `_`）
+  beforeEach(() => {
+    vi.spyOn(fakeBrowser.i18n, 'getMessage').mockImplementation((key: string) => key);
+  });
+
+  function rewindable(session: FakeSession) {
+    return Object.assign(session, {
+      entryIds: ['u1', 'a1'],
+      committedCount: 2,
+      tree: { moveLane: vi.fn() },
+      agent: Object.assign(session.agent, {
+        state: Object.assign(session.agent.state, {
+          messages: [
+            { role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 1 },
+            { role: 'assistant', content: [{ type: 'text', text: 'yo' }], timestamp: 2 },
+          ],
+        }),
+        continue: vi.fn(),
+      }),
+    });
+  }
+
+  it('prompt：同一模型解析不出 → 报 modelUnavailable，不派发', async () => {
+    const session = fakeSession('idle');
+    install(session);
+    resolver().mockResolvedValue(null);
+    await expect(sessionManager.prompt(SID, 'hi', [], TURN)).rejects.toThrow(/modelUnavailable/);
+    expect(session.agent.prompt).not.toHaveBeenCalled();
+  });
+
+  it('prompt：同一模型解析出新配置 → 用新对象派发', async () => {
+    const session = fakeSession('idle');
+    install(session);
+    const fresh = { contextWindow: 200_000, id: 'm' };
+    resolver().mockResolvedValue({ model: fresh, provider: 'p', modelId: 'm' });
+    await sessionManager.prompt(SID, 'hi', [], TURN);
+    expect(session.agent.state.model).toBe(fresh);
+    expect(session.agent.prompt).toHaveBeenCalledOnce();
+  });
+
+  it('retry / 编辑重发：同一模型解析不出 → 回卷之前就报错，树与转录不动', async () => {
+    const session = rewindable(fakeSession('idle'));
+    install(session);
+    resolver().mockResolvedValue(null);
+    await expect(sessionManager.retry(SID, TURN)).rejects.toThrow(/modelUnavailable/);
+    await expect(sessionManager.editMessage(SID, 'u1', 'edited', TURN)).rejects.toThrow(/modelUnavailable/);
+    expect(session.tree.moveLane).not.toHaveBeenCalled();
+    expect(session.agent.continue).not.toHaveBeenCalled();
+    expect(session.agent.state.messages).toHaveLength(2);
+    expect(session.phase).toBe('idle');
+  });
+
+  it('排队消息出队：模型解析不出 → 不派发，放回队首并暂停', async () => {
+    const session = fakeSession('idle');
+    install(session);
+    resolver().mockResolvedValue(null);
+    const queued = internals as unknown as {
+      dispatchQueued: (sid: string, p: unknown) => Promise<void>;
+      getQueueState?: never;
+    };
+    await queued.dispatchQueued(SID, { id: 'q1', text: 'queued', attachments: [], turn: TURN });
+    expect(session.agent.prompt).not.toHaveBeenCalled();
+    const state = sessionManager.getQueueState(SID);
+    expect(state.paused).toBe(true);
+    expect(state.queue.map((q) => q.text)).toEqual(['queued']);
+  });
+
+  it('手动压缩：会话模型解析不出 → 拒绝压缩', async () => {
+    const session = fakeSession('idle');
+    install(session);
+    resolver().mockResolvedValue(null);
+    await expect(sessionManager.compact(SID)).rejects.toThrow(/modelUnavailable/);
+    expect(session.phase).toBe('idle');
+  });
+
+  it('手动压缩：过期点击（运行中）静默放弃，不报错也不解析模型', async () => {
+    const session = fakeSession('running');
+    install(session);
+    const resolve = resolver().mockResolvedValue(null);
+    await expect(sessionManager.compact(SID)).resolves.toBeUndefined();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(session.phase).toBe('running');
+  });
+
+  it('手动压缩：解析期间入链的树操作（切分支）先落定，压缩才往下判定', async () => {
+    const session = fakeSession('idle');
+    install(session);
+    const order: string[] = [];
+    resolver().mockImplementation(async () => {
+      // 模拟解析期间切分支过了 idle 检查、把操作挂上树链
+      session.treeChain = new Promise<void>((done) => setTimeout(() => {
+        order.push(`switch-branch(phase=${session.phase})`);
+        done();
+      }, 20));
+      return { model: { contextWindow: 100_000 }, provider: 'p', modelId: 'm' };
+    });
+    vi.spyOn(sessionManager as unknown as { pushContextUsage: () => void }, 'pushContextUsage')
+      .mockImplementation(() => { order.push('compact-decided'); });
+    await sessionManager.compact(SID);
+    expect(order).toEqual(['switch-branch(phase=idle)', 'compact-decided']);
+  });
+
+  it('手动压缩：解析期间会话开跑 / 换了模型 / 被替换 → 静默放弃，即使解析失败也不报错', async () => {
+    for (const mutate of [
+      (s: FakeSession) => { s.phase = 'running'; },
+      (s: FakeSession) => { s.modelKey = 'p/other'; },
+      () => { internals.sessions.set(SID, fakeSession('idle')); },
+    ]) {
+      const session = fakeSession('idle');
+      install(session);
+      resolver().mockImplementation(async () => {
+        mutate(session);
+        return null;
+      });
+      await expect(sessionManager.compact(SID)).resolves.toBeUndefined();
+      vi.mocked(internals.getOrCreateAgent).mockRestore();
+    }
+  });
+});
+

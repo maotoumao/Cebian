@@ -921,6 +921,8 @@ provider:
     contextWindowPlaceholder: "128000 (default)"
     maxTokens: "Max output"
     maxTokensPlaceholder: "0 (unlimited)"
+    # $1 = token count used when the field is left blank
+    tokenDefaultPlaceholder: "$1 (default)"
     tokensHint: "Blank uses defaults · context window sets when history is compacted, not a hard limit"
     toolCalling: "Tool calling"
     toolCallingHint: "Turn off for chat-only models without function calling support: requests then carry no tools and the model can only chat"
@@ -952,6 +954,24 @@ provider:
       count: "$1 of $2 selected"
       empty: "The provider returned no models. You can add them manually."
       noMatch: "No matching models"
+  # Extra models for built-in API Key providers: models the built-in list doesn't include yet (issue #68)
+  extraModels:
+    # $1 = number of extra models
+    title: "Extra models ($1)"
+    hint: "Add models this provider already offers but the built-in list doesn't include yet. Requests use the format of the reference model you pick."
+    reference: "Reference model for new models"
+    referenceShort: "Reference"
+    # $1 = model id
+    referenceFor: "Reference model for $1"
+    referenceHint: "Models you add manually or fetch use this model's request format. You can change it per model later."
+    chooseReference: "Choose a reference model"
+    # $1 = id of the reference model that is no longer in the built-in list
+    referenceMissing: "Reference model $1 is no longer available. Choose another one to keep using this model."
+    included: "Already included"
+    shadowed: "The built-in list now includes this model, so this entry no longer applies."
+    # $1 = model id
+    alreadyIncluded: "$1 is already in the built-in model list"
+    fetchNeedsKey: "Save an API Key above to fetch the provider's model list."
 
 # ─── Tool runtime labels (shown in ToolCard) ───
 tools:
@@ -1145,6 +1165,7 @@ errors:
   compactionFailed: "Could not compact the context. The conversation is unchanged. Try again later."
   pageActionGone: "This action no longer exists."
   pageActionSaveFailed: "Could not save the action."
+  extraModelsSaveFailed: "Couldn't save extra models. Please try again."
   compactionSettingsSaveFailed: "Could not save the compaction settings. Try again."
   followUpSettingSaveFailed: "Could not save the \"Sending while a task runs\" setting. Try again."
   queuedMessageGone: "This message is no longer in the queue — it may have been sent or removed in another window."

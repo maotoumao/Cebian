@@ -14,7 +14,7 @@ import { ContextUsageIndicator } from '@/components/chat/ContextUsageIndicator';
 import { QueuedMessages } from '@/components/chat/QueuedMessages';
 import { QuoteBlock } from '@/components/chat/QuoteBlock';
 import { useStorageItem } from '@/hooks/useStorageItem';
-import { providerCredentials, customProviders as customProvidersStorage, followUpDelivery, type FollowUpDelivery, type ThinkingLevel, type ModelIdentity } from '@/lib/persistence/storage';
+import { providerCredentials, customProviders as customProvidersStorage, builtinExtraModels, followUpDelivery, type FollowUpDelivery, type ThinkingLevel, type ModelIdentity } from '@/lib/persistence/storage';
 import type { ContextUsage, QueuedPromptView } from '@/lib/ipc/protocol';
 import { getSupportedThinkingLevels, clampThinkingLevel } from '@earendil-works/pi-ai';
 import { resolveModel } from '@/lib/providers/resolve-model';
@@ -135,6 +135,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
 
   const [providers] = useStorageItem(providerCredentials, {});
   const [customProviderList] = useStorageItem(customProvidersStorage, []);
+  const [extraModels] = useStorageItem(builtinExtraModels, {});
   // 任务运行中按 Enter 的交付方式（设置项）；Shift+⌘/Ctrl+Enter 用另一种（issue #96）
   const [defaultDelivery] = useStorageItem(followUpDelivery, 'queue');
   const otherDelivery: FollowUpDelivery = defaultDelivery === 'queue' ? 'steer' : 'queue';
@@ -143,16 +144,16 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   // 当前模型解析成 pi-ai Model（内置 + 自定义统一走 resolveModel）。是否支持图片 /
   // 支持哪些思考档 等能力派生共用这一次解析，避免多份内联解析各自漂移
   const resolvedModel = useMemo(
-    () => (currentModel ? resolveModel(currentModel, providers, customProviderList) : null),
-    [currentModel, providers, customProviderList],
+    () => (currentModel ? resolveModel(currentModel, providers, customProviderList, extraModels) : null),
+    [currentModel, providers, customProviderList, extraModels],
   );
 
   // 选中的模型是否还选得出来。`resolveModel` 不看凭据（凭据被删也照样解析成功），因此
   // 不能拿它当门禁——发送前的拦截与 ModelSelector 的失效标记共用 `isUsableModel`
   // 这一个判据（issue #62）。
   const modelUsable = useMemo(
-    () => !!currentModel && isUsableModel(currentModel, providers, customProviderList),
-    [currentModel, providers, customProviderList],
+    () => !!currentModel && isUsableModel(currentModel, providers, customProviderList, extraModels),
+    [currentModel, providers, customProviderList, extraModels],
   );
 
   // 当前模型支持的思考档：pi 按模型 thinkingLevelMap 推导（非推理模型只返回 ['off']），
@@ -1241,6 +1242,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
               activeModel={currentModel}
               configuredProviders={providers}
               customProviders={customProviderList}
+              extraModels={extraModels}
               onSelect={handleModelSelect}
               showAddModels
             />

@@ -86,6 +86,20 @@ export interface CustomModelDef {
   maxTokens?: number;
 }
 
+/**
+ * 内置 API Key 厂商（DeepSeek、智谱等）里、目录（pi-ai 内置模型表）还没收录的额外模型（#68）。
+ * 协议配置（api / baseUrl / compat / headers / thinkingLevelMap 等）一律继承用户选定的
+ * 参照模型；参照模型从目录下架时该额外模型不可用，需在设置里重选，绝不静默换别的模板。
+ * 继承的 `thinkingFormat` 等 #66 字段不用于内置额外模型——思考参数格式由参照模型决定。
+ */
+interface BuiltinExtraModelDef extends CustomModelDef {
+  /** 参照模型：同厂商目录里某个模型的 id。 */
+  referenceModelId: string;
+}
+
+/** 各内置厂商的额外模型：provider key → 该厂商的额外模型列表。 */
+type BuiltinExtraModels = Record<string, BuiltinExtraModelDef[]>;
+
 export interface CustomProviderConfig {
   id: string;
   name: string;
@@ -321,6 +335,11 @@ export const chatAppearance = storage.defineItem<ChatAppearance>(
 export const customProviders = storage.defineItem<CustomProviderConfig[]>(
   'local:customProviders',
   { fallback: [] },
+);
+
+const builtinExtraModels = storage.defineItem<BuiltinExtraModels>(
+  'local:builtinExtraModels',
+  { fallback: {} },
 );
 
 export const lastSelectedThinkingLevel = storage.defineItem<ThinkingLevel>(
@@ -672,3 +691,6 @@ export const pendingSidePanelHandoff = storage.defineItem<SidePanelHandoff | nul
   'local:pendingSidePanelHandoff',
   { fallback: null },
 );
+
+export { builtinExtraModels };
+export type { ThinkingFormat, BuiltinExtraModelDef, BuiltinExtraModels };

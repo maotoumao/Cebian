@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { CheckSquare, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { Accordion } from '@/components/ui/accordion';
 import { Button } from '@/components/ui/button';
@@ -6,7 +6,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
-import { ModelListItem, type ModelFieldPatch } from '@/components/settings/provider/ModelListItem';
+import { ModelListItem, type ModelFieldPatch, type TokenDefaults } from '@/components/settings/provider/ModelListItem';
 import { RemoteModelPickerDialog } from '@/components/settings/provider/RemoteModelPickerDialog';
 import type { CustomModelDef } from '@/lib/persistence/storage';
 import { t } from '@/lib/i18n';
@@ -84,18 +84,28 @@ function ManualAddModel({
 
 // ─── Model list section ───
 
-interface ModelListProps {
-  models: CustomModelDef[];
-  /** 端点地址已填，「自动获取」才可用。 */
+interface ModelListProps<M extends CustomModelDef> {
+  models: M[];
+  /** 是否提供「自动获取」。缺省 true；内置厂商的额外模型只在参照协议兼容 OpenAI 时提供。 */
+  showFetch?: boolean;
+  /** 端点地址已填（或已有 API Key），「自动获取」才可用。 */
   canFetch: boolean;
   fetching: boolean;
   fetchError: string;
   /** 「自动获取」拿到、等待勾选的远端模型 id；`null` = 勾选弹窗未打开。 */
   pickerRemoteIds: string[] | null;
+  /** 勾选弹窗里标为「已收录」、不可勾选的 id（内置厂商目录里已有的模型）。 */
+  pickerIncludedIds?: ReadonlySet<string>;
+  /** 是否在模型行里提供「思考参数格式」配置，缺省 true。 */
+  showThinkingFormat?: boolean;
+  /** 每个模型行摘要下方的附加说明。 */
+  renderNote?: (model: M) => ReactNode;
+  /** 每个模型的上下文窗口 / 最大输出默认值；缺省或返回 undefined 时用自定义模型的默认值。 */
+  tokenDefaultsOf?: (model: M) => TokenDefaults | undefined;
   manualModelId: string;
   onManualModelIdChange: (value: string) => void;
   onFetchModels: () => void;
-  onConfirmPicked: (selected: ReadonlySet<string>) => void;
+  onConfirmPicked: (selected: ReadonlySet<string>, initial: ReadonlySet<string>) => void;
   onCancelPick: () => void;
   onAddManualModel: () => void;
   onRemoveModels: (modelIds: string[]) => void;
@@ -105,19 +115,25 @@ interface ModelListProps {
 }
 
 /**
- * 自定义提供商表单里的「模型列表」一节：自动获取（勾选弹窗）、逐个配置、手动添加，以及
- * 多选批量删除（issue #86）。
+ * 「模型列表」一节：自动获取（勾选弹窗）、逐个配置、手动添加，以及多选批量删除（issue #86）。
+ * 自定义提供商表单与内置厂商的额外模型（#68）共用。
  *
  * 选择模式沿用历史面板的写法：`selectedIds` 为 `null` 即不在选择模式，省掉「布尔 + 集合」
  * 互相矛盾的状态。选择模式下行内的开关 / 删除 / 展开都收起来，窄侧栏里只剩复选框和 id。
- * 删除只改表单草稿（「保存」才落库、「取消」即恢复），所以不再二次确认。
+ * 删除不二次确认：自定义提供商里只改表单草稿（「保存」才落库、「取消」即恢复）；额外模型
+ * 即改即存，但删掉的只是一个模型 id 和几项开关，重新添加的成本很低。
  */
-function ModelList({
+function ModelList<M extends CustomModelDef>({
   models,
+  showFetch = true,
   canFetch,
   fetching,
   fetchError,
   pickerRemoteIds,
+  pickerIncludedIds,
+  showThinkingFormat,
+  renderNote,
+  tokenDefaultsOf,
   manualModelId,
   onManualModelIdChange,
   onFetchModels,
@@ -128,7 +144,7 @@ function ModelList({
   onToggleReasoning,
   onToggleImage,
   onModelFieldChange,
-}: ModelListProps) {
+}: ModelListProps<M>) {
   // 勾选弹窗关闭后把焦点还给「自动获取」——弹窗不是由 DialogTrigger 打开的，Radix 自己找不到触发元素
   const fetchButtonRef = useRef<HTMLButtonElement>(null);
   const selectButtonRef = useRef<HTMLButtonElement>(null);
@@ -227,16 +243,18 @@ function ModelList({
                   {t('common.select')}
                 </Button>
               )}
-              <Button
-                ref={fetchButtonRef}
-                variant="ghost"
-                size="xs"
-                onClick={onFetchModels}
-                disabled={fetching || !canFetch}
-              >
-                {fetching ? <Spinner className="size-3" /> : <RefreshCw className="size-3" />}
-                {t('provider.form.autoFetch')}
-              </Button>
+              {showFetch && (
+                <Button
+                  ref={fetchButtonRef}
+                  variant="ghost"
+                  size="xs"
+                  onClick={onFetchModels}
+                  disabled={fetching || !canFetch}
+                >
+                  {fetching ? <Spinner className="size-3" /> : <RefreshCw className="size-3" />}
+                  {t('provider.form.autoFetch')}
+                </Button>
+              )}
             </div>
           </>
         )}
@@ -250,6 +268,7 @@ function ModelList({
         <RemoteModelPickerDialog
           remoteIds={pickerRemoteIds}
           existingIds={new Set(models.map(m => m.modelId))}
+          includedIds={pickerIncludedIds}
           returnFocusRef={fetchButtonRef}
           onConfirm={onConfirmPicked}
           onCancel={onCancelPick}
@@ -271,6 +290,9 @@ function ModelList({
             <ModelListItem
               key={m.modelId}
               model={m}
+              showThinkingFormat={showThinkingFormat}
+              note={renderNote?.(m)}
+              tokenDefaults={tokenDefaultsOf?.(m)}
               onToggleReasoning={onToggleReasoning}
               onToggleImage={onToggleImage}
               onRemove={modelId => onRemoveModels([modelId])}

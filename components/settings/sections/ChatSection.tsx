@@ -22,6 +22,7 @@ import {
   resolveCompactionSettings,
   type CompactionSettings,
   customProviders as customProvidersStorage,
+  builtinExtraModels,
   userInstructions as userInstructionsStorage,
   searchEnginesConfig,
   resolveSearchEnginesConfig,
@@ -153,6 +154,7 @@ function CompactionPanel() {
   const [model, setModel] = useStorageItem(compactionModel, null);
   const [providers] = useStorageItem(providerCredentials, {});
   const [customProviderList] = useStorageItem(customProvidersStorage, []);
+  const [extraModels] = useStorageItem(builtinExtraModels, {});
 
   const write = (next: CompactionSettings) => {
     void compactionSettings.setValue(next).catch((err) => {
@@ -196,6 +198,7 @@ function CompactionPanel() {
                 activeModel={model}
                 configuredProviders={providers}
                 customProviders={customProviderList}
+                extraModels={extraModels}
                 onSelect={(provider, modelId) => setModel({ provider, modelId })}
                 inheritOption={{
                   label: t('settings.chat.compaction.model.followMain'),
@@ -264,6 +267,7 @@ function ChatPanel({ onEditEngine }: { onEditEngine: (id: string) => void }) {
   const autoTitle = resolveAutoTitleSettings(autoTitleRaw);
   const [providers] = useStorageItem(providerCredentials, {});
   const [customProviderList] = useStorageItem(customProvidersStorage, []);
+  const [extraModels] = useStorageItem(builtinExtraModels, {});
 
   return (
     <div className="flex-1 overflow-y-auto p-6 space-y-6">
@@ -314,6 +318,7 @@ function ChatPanel({ onEditEngine }: { onEditEngine: (id: string) => void }) {
                 activeModel={autoTitle.model}
                 configuredProviders={providers}
                 customProviders={customProviderList}
+                extraModels={extraModels}
                 onSelect={(provider, modelId) => setAutoTitle({ ...autoTitle, model: { provider, modelId } })}
                 inheritOption={{
                   label: t('settings.chat.autoTitle.followMain'),

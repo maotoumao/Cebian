@@ -19,38 +19,43 @@ describe('applyFetchedSelection', () => {
   const manual: CustomModelDef = { modelId: 'manual-only', name: 'manual-only', reasoning: true, image: false };
 
   it('首次获取（列表为空）：只加入勾选的，以默认值补入，顺序跟随远端', () => {
-    expect(applyFetchedSelection([], ['a', 'b', 'c'], new Set(['c', 'a']))).toEqual([fresh('a'), fresh('c')]);
+    expect(applyFetchedSelection([], ['a', 'b', 'c'], new Set(['c', 'a']), newModelDef)).toEqual([fresh('a'), fresh('c')]);
   });
 
   it('首次获取一个都没勾 → 仍为空', () => {
-    expect(applyFetchedSelection([], ['a', 'b'], new Set())).toEqual([]);
+    expect(applyFetchedSelection([], ['a', 'b'], new Set(), newModelDef)).toEqual([]);
   });
 
   it('勾选的既有模型保留原配置（含「不支持工具调用」）', () => {
     const chatOnly: CustomModelDef = { ...configured, toolCalling: false };
-    expect(applyFetchedSelection([chatOnly], ['gpt-x'], new Set(['gpt-x']))).toEqual([chatOnly]);
+    expect(applyFetchedSelection([chatOnly], ['gpt-x'], new Set(['gpt-x']), newModelDef)).toEqual([chatOnly]);
   });
 
   it('远端有但没勾的既有模型被移除', () => {
-    expect(applyFetchedSelection([configured, fresh('b')], ['gpt-x', 'b'], new Set(['b']))).toEqual([fresh('b')]);
+    expect(applyFetchedSelection([configured, fresh('b')], ['gpt-x', 'b'], new Set(['b']), newModelDef)).toEqual([fresh('b')]);
   });
 
   it('不在远端列表里的手动模型原样保留，哪怕什么都没勾', () => {
-    expect(applyFetchedSelection([manual, configured], ['gpt-x'], new Set())).toEqual([manual]);
+    expect(applyFetchedSelection([manual, configured], ['gpt-x'], new Set(), newModelDef)).toEqual([manual]);
   });
 
   it('既有模型保持原顺序，新模型按远端顺序追加在后', () => {
     expect(
-      applyFetchedSelection([fresh('z'), manual, configured], ['new2', 'gpt-x', 'z', 'new1'], new Set(['gpt-x', 'z', 'new1', 'new2'])),
+      applyFetchedSelection([fresh('z'), manual, configured], ['new2', 'gpt-x', 'z', 'new1'], new Set(['gpt-x', 'z', 'new1', 'new2']), newModelDef),
     ).toEqual([fresh('z'), manual, configured, fresh('new2'), fresh('new1')]);
   });
 
+  it('新补入的模型由 create 生成（内置厂商额外模型借此带上参照模型）', () => {
+    const create = (modelId: string) => ({ ...newModelDef(modelId), referenceModelId: 'ref' });
+    expect(applyFetchedSelection([], ['a'], new Set(['a']), create)).toEqual([{ ...fresh('a'), referenceModelId: 'ref' }]);
+  });
+
   it('远端重复 id 只补入一次', () => {
-    expect(applyFetchedSelection([], ['a', 'a'], new Set(['a']))).toEqual([fresh('a')]);
+    expect(applyFetchedSelection([], ['a', 'a'], new Set(['a']), newModelDef)).toEqual([fresh('a')]);
   });
 
   it('勾选集里不在远端列表的 id 被忽略', () => {
-    expect(applyFetchedSelection([], ['a'], new Set(['a', 'ghost']))).toEqual([fresh('a')]);
+    expect(applyFetchedSelection([], ['a'], new Set(['a', 'ghost']), newModelDef)).toEqual([fresh('a')]);
   });
 });
 

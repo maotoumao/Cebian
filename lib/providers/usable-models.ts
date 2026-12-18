@@ -1,7 +1,13 @@
-import { getBuiltinModels, type BuiltinProvider } from '@earendil-works/pi-ai/providers/all';
 import type { Api, Model } from '@earendil-works/pi-ai';
-import type { ModelIdentity, ProviderCredentials, CustomProviderConfig } from '@/lib/persistence/storage';
+import type {
+  ModelIdentity,
+  ProviderCredentials,
+  CustomProviderConfig,
+  BuiltinExtraModels,
+} from '@/lib/persistence/storage';
 import { isCustomProvider, getCustomModels, customProviderKey } from '@/lib/providers/custom-models';
+import { listProviderModels } from '@/lib/providers/extra-models';
+import { resolveModel } from '@/lib/providers/resolve-model';
 
 /** 一组可选模型：同一 provider 下的全部模型 + 展示用 label。 */
 export interface ModelGroup {
@@ -19,10 +25,12 @@ export interface ModelGroup {
  * - 自定义 provider 恒可见（API key 可选，未配置也应可见可选，见 issue #3）；
  * - 内置 pi-ai provider 按认证类型——apiKey 填了就可选（连通性测试失败也保存，见
  *   issue #10，verified 只代表「测试通过过」不应作门槛），oauth 要 verified。
+ *   模型 = 目录 + 用户添加的额外模型（#68，参照模型已下架的不算）。
  */
 export function listUsableModelGroups(
   credentials: ProviderCredentials,
   customProviders: CustomProviderConfig[],
+  extraModels: BuiltinExtraModels,
 ): ModelGroup[] {
   const groups: ModelGroup[] = [];
   const seen = new Set<string>();
@@ -42,13 +50,10 @@ export function listUsableModelGroups(
     // 自定义的已在上面处理
     if (isCustomProvider(provider)) continue;
     if (seen.has(provider)) continue;
-    try {
-      const models = getBuiltinModels(provider as BuiltinProvider) as Model<Api>[];
-      if (models.length > 0) {
-        groups.push({ provider, label: provider, models });
-      }
-    } catch {
-      // Unknown provider, skip
+    // 未知 provider 的目录为空，自然跳过
+    const models = listProviderModels(provider, extraModels);
+    if (models.length > 0) {
+      groups.push({ provider, label: provider, models });
     }
   }
 
@@ -59,8 +64,9 @@ export function listUsableModelGroups(
 export function hasUsableModel(
   credentials: ProviderCredentials,
   customProviders: CustomProviderConfig[],
+  extraModels: BuiltinExtraModels,
 ): boolean {
-  return listUsableModelGroups(credentials, customProviders).length > 0;
+  return listUsableModelGroups(credentials, customProviders, extraModels).length > 0;
 }
 
 /**
@@ -75,8 +81,9 @@ export function isUsableModel(
   identity: ModelIdentity,
   credentials: ProviderCredentials,
   customProviders: CustomProviderConfig[],
+  extraModels: BuiltinExtraModels,
 ): boolean {
-  return listUsableModelGroups(credentials, customProviders).some(
+  return listUsableModelGroups(credentials, customProviders, extraModels).some(
     (group) =>
       group.provider === identity.provider &&
       group.models.some((model) => model.id === identity.modelId),

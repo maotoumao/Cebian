@@ -442,7 +442,7 @@ describe('createCebianAgent · 请求归因', () => {
   // 模型经 resolveModel 解析，与运行时一致（OpenRouter 的 Cebian 归因头由它写进 model.headers）
   async function requestHeaders(provider: string): Promise<Headers> {
     const modelId = getBuiltinModels(provider as BuiltinProvider)[0].id;
-    const target = resolveModel({ provider, modelId }, {}, []);
+    const target = resolveModel({ provider, modelId }, {}, [], {});
     if (!target) throw new Error(`unresolved ${provider}/${modelId}`);
     const agent = createCebianAgent({ model: target, preamble: { systemPrompt: 'base', tools: [] }, thinkingLevel: 'off' });
     return (await captureRequest(agent, 'hi')).headers;

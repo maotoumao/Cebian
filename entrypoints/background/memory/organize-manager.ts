@@ -39,6 +39,7 @@ import {
   lastSelectedModel,
   providerCredentials,
   customProviders,
+  builtinExtraModels,
 } from '@/lib/persistence/storage';
 import { resolveModel } from '@/lib/providers/resolve-model';
 import { supportsToolCalling } from '@/lib/providers/custom-models';
@@ -111,16 +112,18 @@ async function doRecover(): Promise<void> {
  * 仅为同目录单测导出（静默降级路径出错时用户无感知，值得回归守卫），生产侧只有本文件调用
  */
 export async function resolveOrganizeModel(): Promise<Model<Api> | null> {
-  const [settings, globalModel, creds, customProvs] = await Promise.all([
+  const [settings, globalModel, creds, customProvs, extras] = await Promise.all([
     memorySettings.getValue(),
     lastSelectedModel.getValue(),
     providerCredentials.getValue(),
     customProviders.getValue(),
+    builtinExtraModels.getValue(),
   ]);
   const providers = customProvs ?? [];
+  const extraModels = extras ?? {};
   const configured = resolveOrganizeSettings(settings).model;
   if (configured) {
-    const model = resolveModel(configured, creds, providers);
+    const model = resolveModel(configured, creds, providers, extraModels);
     if (model && supportsToolCalling(model)) return model;
     console.warn(
       model
@@ -129,7 +132,7 @@ export async function resolveOrganizeModel(): Promise<Model<Api> | null> {
       configured,
     );
   }
-  const fallback = globalModel ? resolveModel(globalModel, creds, providers) : null;
+  const fallback = globalModel ? resolveModel(globalModel, creds, providers, extraModels) : null;
   return fallback && supportsToolCalling(fallback) ? fallback : null;
 }
 

@@ -1,16 +1,17 @@
-import { getBuiltinModels, type BuiltinProvider } from '@earendil-works/pi-ai/providers/all';
 import type { Api, Model } from '@earendil-works/pi-ai';
-import type { ProviderCredential, CustomProviderConfig } from '@/lib/persistence/storage';
+import type { ProviderCredential, CustomProviderConfig, BuiltinExtraModels } from '@/lib/persistence/storage';
 import { isCustomProvider, findCustomProvider, getCustomModels } from '@/lib/providers/custom-models';
+import { listProviderModels } from '@/lib/providers/extra-models';
 import { t } from '@/lib/i18n';
 
 interface ProviderSummaryProps {
   provider: string;
   credential: ProviderCredential;
   customProviders: CustomProviderConfig[];
+  extraModels: BuiltinExtraModels;
 }
 
-export function ProviderSummary({ provider, credential, customProviders }: ProviderSummaryProps) {
+export function ProviderSummary({ provider, credential, customProviders, extraModels }: ProviderSummaryProps) {
   let models: Model<Api>[] = [];
   let displayName = provider;
 
@@ -21,11 +22,8 @@ export function ProviderSummary({ provider, credential, customProviders }: Provi
       displayName = config.name;
     }
   } else {
-    try {
-      models = getBuiltinModels(provider as BuiltinProvider) as Model<Api>[];
-    } catch {
-      // unknown provider
-    }
+    // 目录 + 额外模型（#68）；未知 provider 为空
+    models = listProviderModels(provider, extraModels);
   }
 
   const modelCount = models.length;
