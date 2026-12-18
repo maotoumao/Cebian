@@ -1,7 +1,7 @@
 // 沙箱能力词汇（sandbox capability vocabulary）。
 //
 // 权限 token 的本质是「沙箱在执行时被授予的能力」——每个 token 对应沙箱里
-// 一个实打实的能力开关（暴露 `vfs` / `bgFetch` / chrome 代理 / `executeInPage`）。
+// 一个实打实的能力开关（暴露 `vfs` / `skillData` / `bgFetch` / chrome 代理 / `executeInPage`）。
 // 这层是**全代码库唯一**做权限字符串匹配的地方：所有 `=== 'vfs.read'` /
 // `startsWith('chrome.')` / `startsWith('bgFetch:')` 都收敛到 `parsePermission`。
 //
@@ -27,6 +27,7 @@ type Permission =
   | { kind: 'pageExecuteJs' }
   | { kind: 'vfsRead' }
   | { kind: 'vfsWrite' }
+  | { kind: 'vfsData' }
   | { kind: 'bgFetch'; pattern?: string }
   | { kind: 'chrome'; namespace: string };
 
@@ -45,6 +46,7 @@ function parsePermission(raw: string): Permission | null {
   if (raw === 'page.executeJs') return { kind: 'pageExecuteJs' };
   if (raw === 'vfs.read') return { kind: 'vfsRead' };
   if (raw === 'vfs.write') return { kind: 'vfsWrite' };
+  if (raw === 'vfs.data') return { kind: 'vfsData' };
 
   if (raw === 'bgFetch') return { kind: 'bgFetch' };
   if (raw.startsWith('bgFetch:')) {
@@ -99,8 +101,43 @@ function classifyPermission(raw: string): 'sensitive' | 'normal' {
       return 'sensitive';
     case 'vfsRead':
     case 'vfsWrite':
+    case 'vfsData':
     case 'bgFetch':
       return 'normal';
+    default:
+      return assertNever(perm);
+  }
+}
+
+// ─── 词汇版本（持久化授权的有效性判定） ───
+
+/**
+ * 权限词汇版本号。每当一个原本未知的 token 获得含义（新增一种能力），就把它 +1，
+ * 并在 `permissionIntroducedIn` 里登记该 token 从哪个版本起有含义。
+ *
+ * 为什么需要：旧版本对未知 token 不报错，用户「始终允许」时会把它原样存进授权。
+ * 升级后同名 token 变成真实能力，那条旧授权就会在用户从未看过对应说明的情况下
+ * 自动生效。持久化授权记下写入时的版本，读取时据此作废这类授权（见
+ * lib/ai-config/skill-grants）。
+ */
+const PERMISSION_VOCABULARY_VERSION = 1;
+
+/**
+ * 该 token 从哪个词汇版本起有含义。0 = 版本化之前就已存在（或至今未知——未知 token
+ * 本就不授予任何能力）。switch 穷尽：新增 kind 时必须显式登记。
+ */
+function permissionIntroducedIn(raw: string): number {
+  const perm = parsePermission(raw);
+  if (!perm) return 0;
+  switch (perm.kind) {
+    case 'vfsData':
+      return 1;
+    case 'pageExecuteJs':
+    case 'vfsRead':
+    case 'vfsWrite':
+    case 'bgFetch':
+    case 'chrome':
+      return 0;
     default:
       return assertNever(perm);
   }
@@ -125,7 +162,30 @@ function grantsPageExec(permissions: string[]): boolean {
   return permissions.some((p) => parsePermission(p)?.kind === 'pageExecuteJs');
 }
 
+/** 该 run 的权限是否授予会话工作区 vfs（`vfs.read` / `vfs.write` 任一） */
+function grantsWorkspaceVfs(permissions: string[]): boolean {
+  return permissions.some((p) => {
+    const kind = parsePermission(p)?.kind;
+    return kind === 'vfsRead' || kind === 'vfsWrite';
+  });
+}
+
+/** 该 run 的权限是否授予技能持久数据目录（`vfs.data`，skillData 能力开关） */
+function grantsSkillData(permissions: string[]): boolean {
+  return permissions.some((p) => parsePermission(p)?.kind === 'vfsData');
+}
+
 // ─── Public API ───
 
 export type { Permission };
-export { parsePermission, isPermissionAllowed, classifyPermission, grantsChromeNamespace, grantsPageExec };
+export {
+  parsePermission,
+  isPermissionAllowed,
+  classifyPermission,
+  PERMISSION_VOCABULARY_VERSION,
+  permissionIntroducedIn,
+  grantsChromeNamespace,
+  grantsPageExec,
+  grantsWorkspaceVfs,
+  grantsSkillData,
+};

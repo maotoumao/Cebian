@@ -5,7 +5,8 @@
  */
 
 import { encodeBinary, encodeBinaryArgs, decodeBinary } from '@/lib/ipc/sandbox-binary';
-import { parsePermission } from '@/lib/tools/permissions';
+import { grantsSkillData, grantsWorkspaceVfs, parsePermission } from '@/lib/tools/permissions';
+import type { VfsScope } from '@/lib/tools/vfs-whitelist';
 
 // ─── Message types (shared with sandbox-rpc.ts) ───
 
@@ -19,6 +20,9 @@ interface RunRequest {
    *  暴露 `vfs.cwd` 给 skill 脚本。真正的路径校验仍在 background 一侧，
    *  sandbox 把该值伪造也不会影响后端权威解析。null = 未声明 vfs 权限。 */
   vfsRoot: string | null;
+  /** 同上：该 run 的技能持久数据目录绝对路径，仅用于暴露 `skillData.cwd`。
+   *  null = 未声明 vfs.data 权限。 */
+  dataRoot: string | null;
   tabId?: number;
 }
 
@@ -66,6 +70,9 @@ interface VfsCall {
   type: 'sandbox:vfs_call';
   id: string;
   callId: string;
+  /** `workspace` = `vfs` 全局，`data` = `skillData` 全局。background 按 run 记录的
+   *  权限独立校验，sandbox 只负责标明调用来自哪个全局。 */
+  scope: VfsScope;
   method: string;
   args: unknown[];
 }
@@ -167,15 +174,15 @@ function createPageExec(requestId: string, tabId?: number): (code: string) => Pr
 }
 
 // ─── VFS proxy ───
-// skill 看到的 `vfs` 全局：方法名跟 lib/vfs.ts 子集对齐，所有路径**相对** skill
-// 自己的 workspace 目录（`/workspaces/<sessionId>/<skill>`）。真正的路径解析 +
-// 权限校验在 background sandbox-rpc.ts 这边完成 —— sandbox 只负责打包消息、
-// 等结果。
+// skill 看到的 `vfs` / `skillData` 全局：方法名跟 lib/vfs.ts 子集对齐，所有路径
+// **相对**各自的根目录：
+// - `vfs`（声明 vfs.read / vfs.write）：会话工作区 `/workspaces/<sessionId>/<skill>`
+// - `skillData`（声明 vfs.data）：技能持久数据目录 `~/.cebian/skills-data/<skill>`，跨会话保留
+// 真正的路径解析 + 权限校验在 background sandbox-rpc.ts 这边完成 —— sandbox 只负责
+// 打包消息（标明 scope）、等结果。
 //
-// 仅在声明了 vfs.read / vfs.write 至少其一时，才向 globals 暴露 `vfs`。
-//
-// 额外暴露只读属性 `vfs.cwd`：该 skill 在 VFS 里的绝对根路径。便于 skill
-// 写完文件后构造 markdown 链接，例如：
+// 额外暴露只读属性 `cwd`：该作用域在 VFS 里的绝对根路径。便于 skill 写完文件后
+// 构造 markdown 链接，例如：
 //   await vfs.writeFile('cat.png', bytes);
 //   module.exports = `![cat](#${vfs.cwd}/cat.png)`;
 
@@ -184,24 +191,14 @@ const VFS_METHOD_NAMES = new Set([
 ]);
 
 function createVfsProxy(
-  permissions: string[],
-  vfsRoot: string | null,
+  scope: VfsScope,
+  root: string,
   requestId: string,
-): Record<string, unknown> | undefined {
-  const hasRead = permissions.some(p => parsePermission(p)?.kind === 'vfsRead');
-  const hasWrite = permissions.some(p => parsePermission(p)?.kind === 'vfsWrite');
-  if (!hasRead && !hasWrite) return undefined;
-  // sandbox-rpc 一侧保证：声明了任一 vfs 权限 → vfsRoot 必有值。
-  // 走到这里还是 null 说明上游 wiring 坏了，与其静默返回 undefined
-  // 让 skill 拿到含糊的 "vfs is undefined"，不如在 sandbox 启动时直接报错。
-  if (!vfsRoot) {
-    throw new Error('internal: vfs permission declared but vfsRoot missing (sandbox-rpc bug)');
-  }
-
+): Record<string, unknown> {
   return new Proxy({} as Record<string, unknown>, {
     get(_t, key: string) {
       if (typeof key !== 'string') return undefined;
-      if (key === 'cwd') return vfsRoot;
+      if (key === 'cwd') return root;
       if (!VFS_METHOD_NAMES.has(key)) return undefined;
       return (...callArgs: unknown[]) => {
         const callId = crypto.randomUUID();
@@ -211,6 +208,7 @@ function createVfsProxy(
             type: 'sandbox:vfs_call',
             id: requestId,
             callId,
+            scope,
             method: key,
             // 跨 offscreen → background 这一跳是 chrome.runtime.sendMessage（JSON-only），
             // 任何 Uint8Array / ArrayBuffer 会被压成普通对象。`encodeBinaryArgs` 在边界
@@ -221,6 +219,26 @@ function createVfsProxy(
       };
     },
   });
+}
+
+/** 按声明的权限构造 `vfs` / `skillData` 全局。sandbox-rpc 一侧保证：声明了对应权限
+ *  → 对应根必有值；走到这里还是 null 说明上游 wiring 坏了，与其静默不暴露让 skill
+ *  拿到含糊的 "vfs is undefined"，不如在 sandbox 启动时直接报错。 */
+function createVfsGlobals(req: RunRequest): { vfs?: Record<string, unknown>; skillData?: Record<string, unknown> } {
+  const out: { vfs?: Record<string, unknown>; skillData?: Record<string, unknown> } = {};
+  if (grantsWorkspaceVfs(req.permissions)) {
+    if (!req.vfsRoot) {
+      throw new Error('internal: vfs permission declared but vfsRoot missing (sandbox-rpc bug)');
+    }
+    out.vfs = createVfsProxy('workspace', req.vfsRoot, req.id);
+  }
+  if (grantsSkillData(req.permissions)) {
+    if (!req.dataRoot) {
+      throw new Error('internal: vfs.data permission declared but dataRoot missing (sandbox-rpc bug)');
+    }
+    out.skillData = createVfsProxy('data', req.dataRoot, req.id);
+  }
+  return out;
 }
 
 // ─── bgFetch (background fetch) proxy ───
@@ -334,7 +352,7 @@ function createBgFetch(
 // ─── Script Execution ───
 
 async function executeScript(req: RunRequest): Promise<unknown> {
-  const { code, args, permissions, tabId, vfsRoot } = req;
+  const { code, args, permissions, tabId } = req;
 
   // Build sandbox globals
   const globals: Record<string, unknown> = {
@@ -365,11 +383,10 @@ async function executeScript(req: RunRequest): Promise<unknown> {
     globals.executeInPage = createPageExec(req.id, tabId);
   }
 
-  // vfs proxy (if vfs.read or vfs.write permission declared)
-  const vfsProxy = createVfsProxy(permissions, vfsRoot, req.id);
-  if (vfsProxy) {
-    globals.vfs = vfsProxy;
-  }
+  // vfs proxy (vfs.read / vfs.write) + skillData proxy (vfs.data)
+  const { vfs, skillData } = createVfsGlobals(req);
+  if (vfs) globals.vfs = vfs;
+  if (skillData) globals.skillData = skillData;
 
   // bgFetch (if any bgFetch / bgFetch:<pattern> permission declared)
   const bgFetch = createBgFetch(permissions, req.id);

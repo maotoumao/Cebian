@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Cloud, DatabaseBackup, Download, Loader2, RefreshCw, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { toast } from 'sonner';
+import { showGrantCleanupRetry } from '@/lib/ui/skill-grant-cleanup';
 import { Button } from '@/components/ui/button';
 import {
   CreateBackupDialog,
@@ -77,6 +78,8 @@ function restoreErrorMessage(err: unknown): string {
   }
   if (err instanceof RestoreError) {
     if (err.code === 'incompatibleVersion') return t('settings.backup.restore.incompatible');
+    if (err.code === 'grantRevokeFailed') return t('settings.backup.restore.grantRevokeFailed');
+    if (err.code === 'grantCleanupFailed') return t('settings.backup.restore.grantCleanupFailed');
     // corruptBackup：容器可读但 payload 内容损坏 / 缺失 / 解析失败。
     return t('settings.backup.restore.corrupt');
   }
@@ -259,6 +262,20 @@ export function BackupPanel() {
           toast.success(t('settings.backup.restore.success'));
         }
       } catch (err) {
+        if (err instanceof RestoreError && err.code === 'grantCleanupFailed' && err.revokeTarget) {
+          // 数据已恢复，只是写入后的撤权失败：按成功收起弹窗（不要诱导用户重复恢复），
+          // 提示里提供「重试清理」，只重试撤权。
+          setRestoreOpen(false);
+          pendingBytes.current = null;
+          setPendingManifest(null);
+          // 与成功分支一致：有跳过的内容时一并说明是「部分恢复」。
+          const skipped = err.result ? skippedSummary(err.result) : '';
+          const message = skipped
+            ? t('settings.backup.restore.grantCleanupFailedPartial', [skipped])
+            : restoreErrorMessage(err);
+          showGrantCleanupRetry(message, err.revokeTarget);
+          return;
+        }
         // 失败发生在写入前 / 中：弹窗保持打开，留住已选文件 / 分类 / 策略，让用户修正
         // （如重输口令）后重试，不丢上下文。文案按错误码统一映射。
         toast.error(restoreErrorMessage(err));

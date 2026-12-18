@@ -142,6 +142,9 @@ pageActions:
 
 # ─── 设置 ───
 settings:
+  grantCleanup:
+    retry: "重试清理"
+    done: "旧授权已清理"
   nav:
     aria: "设置导航"
     providers: "AI 提供商"
@@ -571,6 +574,10 @@ settings:
       invalidFile: "该文件不是有效的 Cebian 备份"
       incompatible: "该备份由更新版本的 Cebian 创建，无法恢复"
       corrupt: "该备份已损坏或不完整，无法恢复"
+      grantRevokeFailed: "无法撤销相关技能的授权，未做任何改动。请稍后重试，或重新打开设置页后再试"
+      grantCleanupFailed: "备份已恢复，但相关技能的旧授权清理失败。请点「重试清理」，无需重新恢复"
+      # $1 = skipped summary, e.g. "会话 3 · 文件 5"
+      grantCleanupFailedPartial: "备份已部分恢复（跳过 $1），但相关技能的旧授权清理失败。请点「重试清理」，无需重新恢复"
       passwordRequired: "该备份已加密，请输入口令"
       success: "恢复完成"
       failed: "恢复失败"
@@ -762,6 +769,7 @@ chat:
       pageExecuteJs: "在你的网页中执行脚本 —— 读取和修改页面内容，并借助你的登录态进行操作"
       vfsRead: "读取该技能自己工作区文件夹中的文件"
       vfsWrite: "读写该技能自己工作区文件夹中的文件"
+      vfsData: "读写该技能自己的持久数据文件夹（跨对话共享）"
       bgFetchAny: "在后台向任意网站发起网络请求，绕过跨域限制"
       # $1 = 匹配模式（主机范围）
       bgFetchPattern: "在后台向 $1 发起网络请求，绕过跨域限制"
@@ -1226,3 +1234,5 @@ errors:
     # $1 = 技能名称
     reservedName: "该技能名称为系统保留：$1"
     parseFrontmatter: "无法解析 SKILL.md 的 frontmatter。"
+    grantRevokeFailed: "无法撤销同名技能原有的授权，未导入任何技能。请稍后重试。"
+    grantCleanupFailed: "技能已导入，但旧授权清理失败。请点「重试清理」，无需重新导入。"

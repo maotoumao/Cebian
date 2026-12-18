@@ -24,6 +24,7 @@ Cebian gives the agent several ways to run code: directly via the `execute_js` t
 | Read browser-state APIs (bookmarks, history, cookies, downloads, ...) without touching any page | A skill with `metadata.permissions: [chrome.<...>]` only — omit `page.executeJs` |
 | Bypass a strict page CSP (`unsafe-eval` blocked) | Either `execute_js` or `executeInPage`; both fall back to / use CDP `Runtime.evaluate` |
 | Persist large skill output the user should see | `vfs.write` + a markdown link to `#${vfs.cwd}/...` — see "Choose where to put results" below |
+| Remember state / settings / caches across chat sessions | `vfs.data` + `skillData.readFile` / `skillData.writeFile` (persistent per-skill folder) — see `skillData` in [runtime-api.md](runtime-api.md) |
 | Maintain user trust over many sessions | A skill — the user grants permission once, can revoke anytime |
 | Avoid the "Cebian started debugging this browser" banner that CDP triggers | Use `chrome.*` / `bgFetch` / `vfs.*` and stay out of `executeInPage` / `execute_js` |
 

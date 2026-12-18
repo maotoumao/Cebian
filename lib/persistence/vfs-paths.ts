@@ -13,6 +13,11 @@ export const CEBIAN_PROMPTS_DIR = '~/.cebian/prompts';
 /** Tilde-prefixed path to skills directory (used by scanner / agent). */
 export const CEBIAN_SKILLS_DIR = '~/.cebian/skills';
 
+/** 技能持久数据目录的 tilde 路径：每个技能一个子目录 `<skill-name>/`，跨会话保留，
+ *  由声明 `vfs.data` 的技能脚本经沙箱 `skillData` 全局读写（作用域校验见
+ *  lib/tools/vfs-whitelist）。会话清理与删技能都不连带删除这里的数据。 */
+export const CEBIAN_SKILLS_DATA_DIR = '~/.cebian/skills-data';
+
 /** 记忆系统根目录的 tilde 路径（scanner / agent / 设置页共用）。 */
 export const CEBIAN_MEMORIES_DIR = '~/.cebian/memories';
 

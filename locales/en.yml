@@ -147,6 +147,9 @@ pageActions:
 
 # ─── Settings hub ───
 settings:
+  grantCleanup:
+    retry: "Retry cleanup"
+    done: "Old permissions cleared"
   nav:
     aria: "Settings navigation"
     providers: "AI providers"
@@ -576,6 +579,10 @@ settings:
       invalidFile: "This file is not a valid Cebian backup"
       incompatible: "This backup was created by a newer version of Cebian and cannot be restored"
       corrupt: "This backup is damaged or incomplete and can't be restored"
+      grantRevokeFailed: "Couldn't revoke the affected skills' permissions, so nothing was changed. Try again later, or reopen Settings and retry"
+      grantCleanupFailed: "The backup was restored, but clearing the affected skills' old permissions failed. Click Retry cleanup; there's no need to restore again"
+      # $1 = skipped summary, e.g. "Sessions 3 · Files 5"
+      grantCleanupFailedPartial: "The backup was partially restored (skipped $1), but clearing the affected skills' old permissions failed. Click Retry cleanup; there's no need to restore again"
       passwordRequired: "This backup is encrypted; enter its password"
       success: "Restore complete"
       failed: "Restore failed"
@@ -768,6 +775,7 @@ chat:
       pageExecuteJs: "Run scripts in your web pages — read and change page content, and act through your logged-in sessions"
       vfsRead: "Read files in this skill's own workspace folder"
       vfsWrite: "Read and write files in this skill's own workspace folder"
+      vfsData: "Read and write this skill's own persistent data folder (shared across conversations)"
       bgFetchAny: "Make network requests to any website in the background, bypassing cross-origin limits"
       # $1 = match pattern (host scope)
       bgFetchPattern: "Make background network requests to $1, bypassing cross-origin limits"
@@ -1240,3 +1248,5 @@ errors:
     # $1 = skill name
     reservedName: "Skill name is reserved: $1"
     parseFrontmatter: "Failed to parse SKILL.md frontmatter."
+    grantRevokeFailed: "Couldn't revoke the existing permissions of skills with the same name, so nothing was imported. Try again later."
+    grantCleanupFailed: "The skills were imported, but clearing their old permissions failed. Click Retry cleanup; there's no need to import again."

@@ -5,6 +5,8 @@ import { Readability } from '@mozilla/readability';
 import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
 import { runScriptHookInFreshSandbox, type ScriptHook } from './transform-sandbox';
+import { createSandboxFrame, type SandboxMessage } from './sandbox-frame';
+import { createSkillRunRelay } from './skill-run-relay';
 import {
   handlePdfInfo,
   handlePdfText,
@@ -134,27 +136,13 @@ async function cropImage(
 // ─── Message listener ───
 
 chrome.runtime.onMessage.addListener(
-  (message: OffscreenRequest | SandboxRelayMessage, _sender, sendResponse) => {
+  (message: OffscreenRequest | SandboxMessage, _sender, sendResponse) => {
     // ─── Sandbox relay: forward messages to/from sandbox iframe ───
     if ('type' in message && typeof message.type === 'string' && message.type.startsWith('sandbox:')) {
-      const sandboxMsg = message as SandboxRelayMessage;
-
-      // Messages TO sandbox (run, chrome_result, page_exec_result, vfs_result, bg_fetch_result)
-      if (sandboxMsg.type === 'sandbox:run' ||
-          sandboxMsg.type === 'sandbox:chrome_result' ||
-          sandboxMsg.type === 'sandbox:page_exec_result' ||
-          sandboxMsg.type === 'sandbox:vfs_result' ||
-          sandboxMsg.type === 'sandbox:bg_fetch_result') {
-        ensureSandboxFrame();
-        if (sandboxReady) {
-          sandboxFrame!.contentWindow?.postMessage(sandboxMsg, '*');
-        } else {
-          pendingSandboxMessages.push(sandboxMsg);
-        }
+      // 技能运行：每个 run 独占一个沙箱 iframe，消息按 run id 路由（见 skill-run-relay）。
+      if (skillRunRelay.handleFromBackground(message as SandboxMessage)) {
         sendResponse({ ok: true });
-        return false;
       }
-
       return false;
     }
 
@@ -224,45 +212,12 @@ chrome.runtime.onMessage.addListener(
 );
 
 // ─── Sandbox iframe host ───
-// The sandbox page cannot be embedded directly by the background SW.
-// Offscreen document acts as host: embeds sandbox iframe and relays
-// messages between background (chrome.runtime.onMessage) and sandbox (postMessage).
+// 后台 SW 无法直接嵌入沙箱页，由 offscreen 文档代为宿主：每次技能运行嵌入一个独立的沙箱
+// iframe，在后台（chrome.runtime.onMessage）与该 iframe（postMessage）之间转发消息。
 
-type SandboxRelayMessage = { type: string; [key: string]: unknown };
-
-let sandboxFrame: HTMLIFrameElement | null = null;
-let sandboxReady = false;
-const pendingSandboxMessages: SandboxRelayMessage[] = [];
-
-function ensureSandboxFrame(): void {
-  if (sandboxFrame) return;
-  sandboxFrame = document.createElement('iframe');
-  sandboxFrame.src = chrome.runtime.getURL('/sandbox.html');
-  sandboxFrame.style.display = 'none';
-  document.body.appendChild(sandboxFrame);
-}
-
-// Relay messages from sandbox iframe → background
-window.addEventListener('message', (event) => {
-  const msg = event.data;
-  if (!msg || typeof msg.type !== 'string') return;
-  // 只中继共享 skill 沙箱那一个实例的消息：用白名单而不是「排除一次性沙箱」，否则
-  // 它的后代 iframe、弹出窗口或销毁后迟到的消息都会漏进来，被按 run id 转发给
-  // background 并撞进别人的 pendingRuns 授权。
-  if (event.source !== sandboxFrame?.contentWindow) return;
-
-  if (msg.type === 'sandbox:ready') {
-    sandboxReady = true;
-    // Flush any messages that arrived before sandbox was ready
-    for (const queued of pendingSandboxMessages) {
-      sandboxFrame?.contentWindow?.postMessage(queued, '*');
-    }
-    pendingSandboxMessages.length = 0;
-    return;
-  }
-
-  // Forward sandbox responses to background (chrome_call, page_exec, run_result)
-  if (msg.type.startsWith('sandbox:')) {
+const skillRunRelay = createSkillRunRelay({
+  createFrame: createSandboxFrame,
+  sendToBackground: (msg) => {
     chrome.runtime.sendMessage(msg).catch(() => {});
-  }
+  },
 });

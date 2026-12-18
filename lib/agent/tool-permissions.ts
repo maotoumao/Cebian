@@ -169,6 +169,8 @@ function describePermission(permission: string): string {
       return t('chat.permission.perm.vfsRead');
     case 'vfsWrite':
       return t('chat.permission.perm.vfsWrite');
+    case 'vfsData':
+      return t('chat.permission.perm.vfsData');
     case 'bgFetch':
       return perm.pattern
         ? t('chat.permission.perm.bgFetchPattern', [perm.pattern])
@@ -221,8 +223,15 @@ interface ToolGate {
   ): Promise<{ needsGrant: boolean; request?: PermissionRequestDetails }>;
   /** 用户选「始终允许」时持久化授权。`once` / `denied` / `dismissed` 不调用。 */
   persistGrant(args: unknown, toolCallId: string): Promise<void>;
-  /** 授权未放行时清理由 check 为该次调用保留的临时状态。 */
+  /** 清理 check 为该次调用保留的临时状态：门禁未放行、门禁抛错，或放行后被中止（框架会
+   *  跳过 execute）时由通用门禁调用。必须幂等——execute 已自行清理后再调用应无副作用。 */
   discard?(toolCallId: string): void;
+  /**
+   * 放行时，通用门禁为兜底 `discard` 在 signal 上挂了 abort 监听；`release` 用来解绑它。
+   * gate 应保存 `release`，在执行正常结束（execute 的 finally）或 `discard` 时调用，避免
+   * 监听一直挂到整轮结束。
+   */
+  attachRelease?(toolCallId: string, release: () => void): void;
 }
 
 /**
@@ -266,9 +275,30 @@ function createPermissionGate(
     if (!gate) return undefined;
 
     const toolCallId = context.toolCall.id;
-    const { needsGrant, request: details } = await gate.check(context.args, toolCallId);
+    // 放行后若该轮被中止，pi-agent-core 会跳过 execute（execute 本该消费 check 留下的状态），
+    // 所以挂一个 abort 监听兜底清理；已中止则立即清理。
+    const allow = (): undefined => {
+      if (!gate.discard) return undefined;
+      if (signal?.aborted) {
+        gate.discard(toolCallId);
+      } else if (signal) {
+        const onAbort = () => gate.discard?.(toolCallId);
+        signal.addEventListener('abort', onAbort, { once: true });
+        gate.attachRelease?.(toolCallId, () => signal.removeEventListener('abort', onAbort));
+      }
+      return undefined;
+    };
+
+    let checked: Awaited<ReturnType<ToolGate['check']>>;
+    try {
+      checked = await gate.check(context.args, toolCallId);
+    } catch (err) {
+      gate.discard?.(toolCallId);
+      throw err;
+    }
+    const { needsGrant, request: details } = checked;
     // 无需授权 / 已授权 → 放行
-    if (!needsGrant) return undefined;
+    if (!needsGrant) return allow();
 
     // 安全边界：声称需要授权却没给展示信息，是 gate 实现的 bug。
     // 绝不 fail open——抛错让框架转成 error tool result，工具不执行。
@@ -312,7 +342,7 @@ function createPermissionGate(
       }
     }
     // once / always → 放行
-    return undefined;
+    return allow();
   };
 }
 

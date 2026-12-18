@@ -4,7 +4,13 @@ import { TOOL_RUN_SKILL } from '@/lib/tools/names';
 import { CEBIAN_SKILLS_DIR, SKILL_ENTRY_FILE } from '@/lib/persistence/vfs-paths';
 import { vfs, normalizePath } from '@/lib/persistence/vfs';
 import { parseFrontmatter } from '@/lib/content/frontmatter';
-import { getSkillGrants, setSkillGrant, permissionsMatch } from '@/lib/ai-config/skill-grants';
+import {
+  getSkillGrant,
+  getSkillRevocationStamp,
+  permissionsMatch,
+  type RevocationStamp,
+} from '@/lib/ai-config/skill-grants';
+import { setSkillGrant } from '@/lib/ai-config/skill-grants-manager';
 import { validateSkillName } from '@/lib/ai-config/skill-validator';
 import { t } from '@/lib/i18n';
 import type { ToolGate, PermissionRequestDetails } from '@/lib/agent/tool-permissions';
@@ -12,6 +18,20 @@ import { runInSandbox } from './sandbox-rpc';
 import { SkillSnapshotRegistry, createSkillSnapshot } from './skill-snapshot';
 
 const skillSnapshots = new SkillSnapshotRegistry();
+/** 授权检查时记下的该技能撤权计数快照（按 toolCallId）。persistGrant 用它判断卡片弹出后
+ *  技能是否被删除 / 替换过，见 skill-grants 的 `getSkillRevocationStamp`。 */
+const revocationsAtCheck = new Map<string, RevocationStamp>();
+/** 通用门禁放行时挂在 signal 上的 abort 监听的解绑函数（按 toolCallId），见
+ *  `ToolGate.attachRelease`。 */
+const abortReleases = new Map<string, () => void>();
+
+/** 清掉门禁为某次调用登记的全部状态。幂等。 */
+function clearCallState(toolCallId: string): void {
+  skillSnapshots.delete(toolCallId);
+  revocationsAtCheck.delete(toolCallId);
+  abortReleases.get(toolCallId)?.();
+  abortReleases.delete(toolCallId);
+}
 
 // ─── Tool definition ───
 
@@ -42,6 +62,8 @@ export const runSkillTool: AgentTool<typeof RunSkillParameters> = {
     'If the skill declares "vfs.read" or "vfs.write", a `vfs` global is available with readFile/writeFile/mkdir/readdir/stat/exists/unlink methods. ' +
     'All vfs paths are relative to the skill\'s session workspace (`/workspaces/<sessionId>/<skillName>/`); the absolute root is also exposed as the read-only `vfs.cwd` string for constructing markdown links like `![file](#${vfs.cwd}/out.png)`. ' +
     '`vfs.write` automatically grants read-class methods too (stat / readFile / readdir / exists) — declaring only `vfs.write` is enough for skills that both produce and inspect their own output. ' +
+    'If the skill declares "vfs.data", a `skillData` global is available with the same methods as `vfs`, rooted at the skill\'s persistent data folder (`~/.cebian/skills-data/<skillName>/`, absolute root exposed as the read-only `skillData.cwd`). ' +
+    'Unlike `vfs`, these files persist across sessions (state, caches, settings) and survive session deletion; `vfs.data` grants both read and write. `vfs.data` and `vfs.read`/`vfs.write` are independent — each reaches only its own folder. ' +
     'NOTE: `vfs.stat` returns `{size, mtimeMs, isFile, isDirectory}` where `isFile`/`isDirectory` are booleans (not methods, unlike Node fs.Stats). Blobs/Files cannot cross the RPC boundary — convert with `new Uint8Array(await blob.arrayBuffer())` before passing to `vfs.writeFile`. ' +
     'If the skill declares "bgFetch" (or `bgFetch:<match-pattern>`), a `bgFetch(url, init?)` global is available with the same shape as native `fetch`. Requests run in the background SW with the extension\'s host_permissions, bypassing CORS. The response object has `.status` / `.ok` / `.headers` (Headers instance) / `.text()` / `.json()` / `.arrayBuffer()` / `.bytes()` / `.blob()` — same surface as native Response. Patterns use Chrome match-pattern syntax: bare `bgFetch` allows any http(s) URL (= `*://*/*`); `bgFetch:https://api.example.com/*` scopes to one host. ' +
     'The script runs as a complete JavaScript file — use `module.exports = value` to set the return value. ' +
@@ -81,20 +103,28 @@ async function executeRunSkill(
   params: Static<typeof RunSkillParameters>,
   signal?: AbortSignal,
 ): Promise<AgentToolResult<{}>> {
-  signal?.throwIfAborted();
-
   const { skill, script, args = {}, tabId } = params;
 
   // 授权已由 beforeToolCall 门禁（runSkillGate）在执行前强制：execute 能跑到这里，
   // 即代表「该 skill 无需授权」或「用户已授权」。这里只解析路径 + 进沙箱执行。
-  const resolved = await resolveSkillRun(skill, script);
+  // 门禁登记的快照 / 撤权计数只服务这一次调用：无论解析失败（技能已被删）、中止还是
+  // 快照不符，都在 finally 里清掉，不留残留。
+  let resolved: Awaited<ReturnType<typeof resolveSkillRun>>;
+  try {
+    signal?.throwIfAborted();
+    resolved = await resolveSkillRun(skill, script);
+    const current = await createSkillSnapshot(resolved);
+    // 等待期间被中止时优先报中止，而不是「快照不符 / 无快照」这类误导性错误。
+    signal?.throwIfAborted();
+    skillSnapshots.assertMatch(toolCallId, current);
+  } finally {
+    clearCallState(toolCallId);
+  }
   const { permissions, code } = resolved;
-  const currentSnapshot = await createSkillSnapshot(resolved);
-  skillSnapshots.assertMatch(toolCallId, currentSnapshot);
 
   signal?.throwIfAborted();
 
-  const result = await runInSandbox(code, args as Record<string, unknown>, permissions, skill, sessionId, tabId);
+  const result = await runInSandbox(code, args as Record<string, unknown>, permissions, skill, sessionId, tabId, signal);
   const serialized = result !== undefined ? JSON.stringify(result, null, 2) : '(no return value)';
 
   return {
@@ -197,6 +227,9 @@ export const runSkillGate: ToolGate = {
   async check(args, toolCallId): Promise<{ needsGrant: boolean; request?: PermissionRequestDetails }> {
     const { skill, script } = args as Static<typeof RunSkillParameters>;
 
+    // 先读撤权计数再读技能内容：两次读取之间若发生撤权，记下的是撤权前的计数，落盘时
+    // 必然不符而作废；反过来先读内容就可能把撤权后的新计数配上撤权前的旧内容。
+    const stamp = await getSkillRevocationStamp(skill);
     let resolved: Awaited<ReturnType<typeof resolveSkillRun>>;
     try {
       resolved = await resolveSkillRun(skill, script);
@@ -205,12 +238,13 @@ export const runSkillGate: ToolGate = {
       return { needsGrant: false };
     }
     const { permissions } = resolved;
+    revocationsAtCheck.set(toolCallId, stamp);
     skillSnapshots.set(toolCallId, await createSkillSnapshot(resolved));
 
     if (permissions.length === 0) return { needsGrant: false };
 
-    const grants = await getSkillGrants();
-    const grant = grants[skill];
+    // getSkillGrant 已过滤掉「写入时含未知、现已有含义 token」的旧授权（词汇版本校验）。
+    const grant = await getSkillGrant(skill);
     if (grant?.granted === 'always' && permissionsMatch(grant.permissions, permissions)) {
       return { needsGrant: false };
     }
@@ -225,10 +259,27 @@ export const runSkillGate: ToolGate = {
   },
 
   async persistGrant(args, toolCallId): Promise<void> {
-    const { skill } = args as Static<typeof RunSkillParameters>;
+    const { skill, script } = args as Static<typeof RunSkillParameters>;
     try {
-      const { permissions } = skillSnapshots.get(toolCallId);
-      await setSkillGrant(skill, permissions);
+      const approved = skillSnapshots.get(toolCallId);
+      // 卡片弹出到用户点「始终允许」之间，技能可能被删除、重装或改写：只有磁盘上的技能
+      // 仍与卡片展示的完全一致、且期间该技能没被撤权，才持久化；否则不留永久授权
+      // （execute 还会再按快照校验一次，内容变了直接失败关闭）。
+      const current = await createSkillSnapshot(await resolveSkillRun(skill, script));
+      if (current.digest !== approved.digest) {
+        console.warn('[run-skill] skill changed since the permission prompt; grant not persisted');
+        return;
+      }
+      const observed = revocationsAtCheck.get(toolCallId);
+      // 没有记录（理论上 check 必然先登记）时按「身份可能变了」处理，不持久化。
+      if (!observed) {
+        console.warn('[run-skill] no revocation snapshot for this prompt; grant not persisted');
+        return;
+      }
+      const persisted = await setSkillGrant(skill, approved.permissions, { observed });
+      if (!persisted) {
+        console.warn('[run-skill] skill grants were revoked since the permission prompt; grant not persisted');
+      }
     } catch (err) {
       // 持久化失败不阻断本次已授权的执行——降级为「仅本次」。
       console.warn('[run-skill] failed to persist skill grant:', err);
@@ -236,6 +287,11 @@ export const runSkillGate: ToolGate = {
   },
 
   discard(toolCallId): void {
-    skillSnapshots.delete(toolCallId);
+    clearCallState(toolCallId);
+  },
+
+  attachRelease(toolCallId, release): void {
+    abortReleases.get(toolCallId)?.();
+    abortReleases.set(toolCallId, release);
   },
 };
