@@ -80,6 +80,13 @@ module.exports = {
       from: { path: '\\.content/' },
       to: { path: '^lib/persistence/vfs\\.ts$' },
     },
+    {
+      name: 'content-no-session-restore',
+      severity: 'error',
+      comment: '会话恢复通知存在 session 存储区，内容脚本默认无权访问：内容脚本（含间接依赖）不得导入',
+      from: { path: '\\.content/' },
+      to: { path: '^lib/persistence/session-restore\\.ts$', reachable: true },
+    },
   ],
 
   options: {

@@ -9,12 +9,13 @@
 // 但 background service worker 是 Dexie 的**唯一写者**（见
 // entrypoints/background/chat/session-store.ts，消除多 sidepanel 并发写冲突 + 保证替换
 // 模式「清空后写入」的事务原子性）。所以恢复（写）仍必须经 background。为避免写回时
-// 同样撞 64MiB，恢复改成分块协议：页面按序列化字节预算把 records 切批，逐批
-// CHUNK 发给 background 累积进一个按 token 隔离的缓冲，最后 COMMIT 一次性在单事务里
-// 写入。背景侧响应器在 entrypoints/background/chat/backup-handler.ts；实际写库决策
+// 同样撞 64MiB，恢复改成分块协议：页面先在恢复专用端口上 PREPARE 拿到会话写入的独占，
+// 再按序列化字节预算把 records 切批，逐批 CHUNK 发给 background 累积进这次恢复的缓冲，
+// 最后 COMMIT 一次性在单事务里写入。背景侧响应器在 entrypoints/background/chat/backup-handler.ts；实际写库决策
 // （planSessionWrites）也在本文件、在 background 中由 SessionStore.applyAll 调用。
 //
-// 走 chrome.runtime.sendMessage（非 agent port，那是另一条专用通道）。会话记录是
+// CHUNK / COMMIT 走 chrome.runtime.sendMessage（非 agent port，那是另一条专用通道）；
+// PREPARE / FINISH 走恢复专用端口，独占的存活跟端口绑定。会话记录是
 // JSON-safe（无 Uint8Array 等需信封的二进制）。
 
 import {
@@ -25,21 +26,37 @@ import {
 } from '@/lib/persistence/db';
 import { projectMutationLog } from '@/lib/persistence/migrate-messages';
 import type { RestoreStrategy } from '../types';
+import { t } from '@/lib/i18n';
 
 // ─── IPC 契约 ───
 
 /** 让 background 等全部会话的在途树写落定（无 payload）。采集前发，确保页面随后
  *  直读 Dexie 时能读到仍在串行链上的在途消息。 */
 export const BACKUP_FLUSH_SESSIONS = 'backup:flushSessions';
+/** 恢复专用的长连接端口名（issue #101）：PREPARE / FINISH 在它上面收发，会话写入的独占与它
+ *  绑定——页面关闭 / 崩溃 / 刷新时端口断开，独占立即释放。 */
+export const BACKUP_RESTORE_PORT = 'backup-restore';
+/** 恢复分块协议（端口消息）：在恢复写入任何东西之前，让 background 停下相关会话、拿到会话写入的
+ *  独占。之后的 chunk / commit 用同一个 nonce；独占持有到 FINISH 或端口断开。 */
+export const BACKUP_APPLY_PREPARE = 'backup:applyPrepare';
+/** 恢复分块协议（端口消息）：整个恢复结束（成功或失败），释放独占。 */
+export const BACKUP_APPLY_FINISH = 'backup:applyFinish';
 /** 恢复分块协议：把一批 records 累积进 background 按 nonce 隔离的缓冲。 */
 export const BACKUP_APPLY_CHUNK = 'backup:applyChunk';
 /** 恢复分块协议：提交某 nonce 累积的全部 records，单事务写回 Dexie。 */
 export const BACKUP_APPLY_COMMIT = 'backup:applyCommit';
-/** 恢复分块协议：放弃某 nonce 的缓冲（发送中途失败时清理，避免内存泄漏）。 */
-export const BACKUP_APPLY_ABORT = 'backup:applyAbort';
 
 interface FlushSessionsRequest {
   type: typeof BACKUP_FLUSH_SESSIONS;
+}
+
+/** 恢复端口上的 PREPARE（不经 runtime message）。 */
+interface ApplyPrepareMessage {
+  type: typeof BACKUP_APPLY_PREPARE;
+  nonce: string;
+  strategy: RestoreStrategy;
+  /** 合并时要停下的会话（备份里有的会话 id）；替换时忽略，停下全部会话。 */
+  sessionIds: string[];
 }
 
 interface ApplyChunkRequest {
@@ -55,20 +72,14 @@ interface ApplyCommitRequest {
   nonce: string;
   strategy: RestoreStrategy;
   /** 页面声明的 records 总数；background 据此校验累积条数一致，不符则拒绝写入，
-   *  挡住「某 chunk 丢失 / 超时被清理后仍 COMMIT」在替换模式下清空本地只恢复一部分。 */
+   *  挡住「某 chunk 丢失后仍 COMMIT」在替换模式下清空本地只恢复一部分。 */
   expectedCount: number;
-}
-
-interface ApplyAbortRequest {
-  type: typeof BACKUP_APPLY_ABORT;
-  nonce: string;
 }
 
 type BackupRequest =
   | FlushSessionsRequest
   | ApplyChunkRequest
-  | ApplyCommitRequest
-  | ApplyAbortRequest;
+  | ApplyCommitRequest;
 
 /** 请求类型 → 响应负载类型的映射：把 wire 契约的请求 / 响应配对绑死，避免
  *  `send<任意类型>(任意请求)` 这种错配编译通过。只有 COMMIT 返回结果，其余是 void。 */
@@ -76,7 +87,6 @@ interface BackupResultMap {
   [BACKUP_FLUSH_SESSIONS]: void;
   [BACKUP_APPLY_CHUNK]: void;
   [BACKUP_APPLY_COMMIT]: ApplySessionsResult;
-  [BACKUP_APPLY_ABORT]: void;
 }
 
 /** 恢复写入结果。 */
@@ -243,26 +253,93 @@ export async function collectSessions(): Promise<SessionBackupRecord[]> {
   );
 }
 
-/** 把会话按策略写回（background 是 Dexie 唯一写者）。按字节预算分块 CHUNK 发送、累积
- *  进 background 一个按 nonce 隔离的缓冲，再 COMMIT 一次性在单事务里写入。任一步失败
- *  best-effort 发 ABORT 丢弃半截缓冲（不掩盖原始错误）。 */
+/** 页面侧持有的一次会话恢复独占（见 `prepareSessionsRestore`）。 */
+interface SessionsRestoreLease {
+  /** 交给 `restoreSessions` 的 nonce。 */
+  nonce: string;
+  /** 独占已经丢了（background 重启 / 端口异常断开 / 到了兜底上限）就抛错。每个破坏性写入之前
+   *  调用：独占没了，后面的数据源不能再写。 */
+  assertActive(): void;
+  /** 整个恢复结束（成功或失败）后调用：释放独占。不抛错。 */
+  finish(): void;
+}
+
+/**
+ * 会话恢复的第一步（issue #101）：在恢复写入任何东西之前调用。连上恢复专用端口，在上面让
+ * background 停下相关会话（合并 = 备份里有的会话，替换 = 全部）并拿到会话写入的独占，之后的
+ * 会话写入都等这次恢复结束。停不下来（超时）就抛错——此时什么都还没写，调用方应放弃整次恢复。
+ *
+ * 独占一直持有到 `finish()`：调用方在全部数据源（含工作区文件）写完后调用，期间发出的消息、
+ * 附件不会被随后的工作区写入清掉。页面关闭 / 崩溃时端口断开，background 立即释放。
+ */
+export async function prepareSessionsRestore(
+  records: SessionBackupRecord[],
+  strategy: RestoreStrategy,
+): Promise<SessionsRestoreLease> {
+  const nonce = crypto.randomUUID();
+  const port = chrome.runtime.connect({ name: BACKUP_RESTORE_PORT });
+  let active = false;
+  let finished = false;
+  await new Promise<void>((resolve, reject) => {
+    port.onMessage.addListener(function onReply(resp: BackupResponse<void>) {
+      port.onMessage.removeListener(onReply);
+      if (resp?.ok) {
+        active = true;
+        resolve();
+      } else {
+        port.disconnect();
+        reject(new Error(resp?.error ?? 'Background rejected the restore'));
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      // 读掉断开原因，免得控制台报 Unchecked runtime.lastError
+      void chrome.runtime.lastError;
+      active = false;
+      reject(new Error(t('errors.restoreExpired')));
+    });
+    port.postMessage({
+      type: BACKUP_APPLY_PREPARE,
+      nonce,
+      strategy,
+      sessionIds: strategy === 'merge' ? records.map((r) => r.id) : [],
+    } satisfies ApplyPrepareMessage);
+  });
+  return {
+    nonce,
+    assertActive: () => {
+      if (!active) throw new Error(t('errors.restoreExpired'));
+    },
+    finish: () => {
+      if (finished) return;
+      finished = true;
+      if (!active) return;
+      active = false;
+      try {
+        port.postMessage({ type: BACKUP_APPLY_FINISH });
+        port.disconnect();
+      } catch {
+        /* 端口已断：background 已经释放 */
+      }
+    },
+  };
+}
+
+/** 把会话按策略写回（background 是 Dexie 唯一写者）。必须先 `prepareSessionsRestore` 拿到
+ *  独占：按字节预算分块 CHUNK 发送、累积进这次恢复的缓冲，再 COMMIT 一次性在单事务里写入。
+ *  失败时缓冲随独占的 `finish()` 一起丢弃。 */
 export async function restoreSessions(
   records: SessionBackupRecord[],
   strategy: RestoreStrategy,
+  /** `prepareSessionsRestore` 返回的 nonce。 */
+  nonce: string,
 ): Promise<ApplySessionsResult> {
-  const nonce = crypto.randomUUID();
-  try {
-    for (const batch of chunkBySerializedSize(records, CHUNK_BYTE_BUDGET)) {
-      await send({ type: BACKUP_APPLY_CHUNK, nonce, records: batch });
-    }
-    return await send({
-      type: BACKUP_APPLY_COMMIT,
-      nonce,
-      strategy,
-      expectedCount: records.length,
-    });
-  } catch (err) {
-    await send({ type: BACKUP_APPLY_ABORT, nonce }).catch(() => {});
-    throw err;
+  for (const batch of chunkBySerializedSize(records, CHUNK_BYTE_BUDGET)) {
+    await send({ type: BACKUP_APPLY_CHUNK, nonce, records: batch });
   }
+  return send({
+    type: BACKUP_APPLY_COMMIT,
+    nonce,
+    strategy,
+    expectedCount: records.length,
+  });
 }

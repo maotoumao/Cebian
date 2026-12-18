@@ -222,3 +222,273 @@ describe('restoreBackup — 恢复前后各撤一次权', () => {
   });
 });
 
+describe('restoreBackup — VFS 完整性校验（两处文件数 / 声明根）', () => {
+  const enc = new TextEncoder();
+  const DATA = '/home/user/.cebian/skills-data';
+  const PROMPTS = '/home/user/.cebian/prompts';
+  const LOCAL_MD = `${SKILLS}/local-only/SKILL.md`;
+  const LOCAL_DATA = `${DATA}/local-only/state.json`;
+
+  /** 构造只含「技能与提示词」分类的备份；`summaryCount` / `vfsCount` 分别是预览用的
+   *  categories 计数和 manifest.vfs 计数（传 undefined 表示缺省该字段）。 */
+  async function buildBackup({
+    files,
+    roots = SKILLS_PROMPTS_ROOTS,
+    summaryCount,
+    vfsCount,
+  }: {
+    files: Record<string, string>;
+    roots?: string[];
+    summaryCount?: number;
+    vfsCount?: number;
+  }): Promise<Uint8Array> {
+    const index = Object.fromEntries(Object.keys(files).map((k) => [vfsPathToKey(k), Date.now() + 60_000]));
+    const manifest = {
+      formatVersion: BACKUP_FORMAT_VERSION,
+      app: 'cebian',
+      appVersion: '1.8.4',
+      createdAt: 1,
+      name: 'integrity',
+      description: '',
+      encrypted: false,
+      categories: {
+        sessions: { included: false },
+        settings: { included: false },
+        credentials: { included: false },
+        skillsPrompts: { included: true, ...(summaryCount === undefined ? {} : { fileCount: summaryCount }) },
+        memories: { included: false },
+      },
+      vfs: { skillsPrompts: { roots, ...(vfsCount === undefined ? {} : { fileCount: vfsCount }) } },
+    } as unknown as BackupManifest;
+    const payload: Record<string, Uint8Array> = { 'vfs-index.json': enc.encode(JSON.stringify(index)) };
+    for (const [path, content] of Object.entries(files)) payload[vfsPathToKey(path)] = enc.encode(content);
+    return packArchive({ manifest, files: payload });
+  }
+
+  const restore = (zip: Uint8Array, strategy: 'merge' | 'replace') =>
+    restoreBackup(zip, undefined, { strategy, categories: ['skillsPrompts'] }).catch((e: unknown) => e);
+
+  beforeEach(async () => {
+    fakeBrowser.reset();
+    vi.mocked(revokeSkillGrants).mockClear();
+    vi.mocked(restoreVfs).mockClear();
+    for (const root of [SKILLS, DATA, PROMPTS]) await vfs.rm(root, { recursive: true, force: true });
+    await vfs.mkdir(`${SKILLS}/local-only`, { recursive: true });
+    await vfs.writeFile(LOCAL_MD, 'keep me');
+    await vfs.mkdir(`${DATA}/local-only`, { recursive: true });
+    await vfs.writeFile(LOCAL_DATA, 'keep data');
+  });
+
+  async function expectRejectedUntouched(err: unknown) {
+    expect(err).toBeInstanceOf(RestoreError);
+    expect((err as RestoreError).code).toBe('corruptBackup');
+    expect(revokeSkillGrants).not.toHaveBeenCalled();
+    expect(restoreVfs).not.toHaveBeenCalled();
+    expect(await vfs.readFile(LOCAL_MD, 'utf8')).toBe('keep me');
+    expect(await vfs.readFile(LOCAL_DATA, 'utf8')).toBe('keep data');
+  }
+
+  it('预览声明 1 个文件、vfs 声明 0、归档为空 → replace 被拒，不清空三个根', async () => {
+    await expectRejectedUntouched(await restore(await buildBackup({ files: {}, summaryCount: 1, vfsCount: 0 }), 'replace'));
+  });
+
+  it('只有预览计数（vfs 缺 fileCount）且与归档不符 → 被拒', async () => {
+    await expectRejectedUntouched(await restore(await buildBackup({ files: {}, summaryCount: 1 }), 'replace'));
+  });
+
+  it.each([
+    ['字符串', '1'],
+    ['负数', -1],
+    ['NaN（JSON 序列化后为 null）', Number.NaN],
+    ['小数', 0.5],
+  ] as const)('预览计数不是非负安全整数（%s）、vfs 计数 0、归档为空 → replace 被拒', async (_label, bad) => {
+    const zip = await buildBackup({ files: {}, summaryCount: bad as unknown as number, vfsCount: 0 });
+    await expectRejectedUntouched(await restore(zip, 'replace'));
+  });
+
+  it('vfs 计数非法（字符串）同样被拒', async () => {
+    const zip = await buildBackup({ files: {}, summaryCount: 0, vfsCount: '0' as unknown as number });
+    await expectRejectedUntouched(await restore(zip, 'replace'));
+  });
+
+  it('merge 下残缺的包同样被拒', async () => {
+    const zip = await buildBackup({ files: { [`${SKILLS}/alpha/SKILL.md`]: 'a' }, summaryCount: 2, vfsCount: 2 });
+    await expectRejectedUntouched(await restore(zip, 'merge'));
+  });
+
+  it('旧备份（声明里没有 skills-data）通过校验，replace 不动本地 skills-data', async () => {
+    const zip = await buildBackup({
+      files: { [`${SKILLS}/alpha/SKILL.md`]: 'a', [`${PROMPTS}/p.md`]: 'p' },
+      roots: [SKILLS, PROMPTS],
+      summaryCount: 2,
+      vfsCount: 2,
+    });
+    expect(await restore(zip, 'replace')).toEqual(expect.objectContaining({ vfs: expect.anything() }));
+    expect(await vfs.readFile(`${SKILLS}/alpha/SKILL.md`, 'utf8')).toBe('a');
+    expect(await vfs.exists(LOCAL_MD)).toBe(false);
+    expect(await vfs.readFile(LOCAL_DATA, 'utf8')).toBe('keep data');
+  });
+
+  it('前向兼容：备份声明了本版本不认识的根，其下文件计入文件数但不写入', async () => {
+    const FUTURE = '/home/user/.cebian/skills-future';
+    const zip = await buildBackup({
+      files: { [`${SKILLS}/alpha/SKILL.md`]: 'a', [`${FUTURE}/x.json`]: 'x' },
+      roots: [...SKILLS_PROMPTS_ROOTS, FUTURE],
+      summaryCount: 2,
+      vfsCount: 2,
+    });
+    expect(await restore(zip, 'merge')).toEqual(expect.objectContaining({ vfs: expect.anything() }));
+    expect(await vfs.readFile(`${SKILLS}/alpha/SKILL.md`, 'utf8')).toBe('a');
+    expect(await vfs.exists(`${FUTURE}/x.json`)).toBe(false);
+  });
+});
+
+describe('restoreBackup — 会话恢复先进入独占（#101）', () => {
+  const SESSION_ID = '11111111-1111-4111-8111-111111111111';
+  const enc = new TextEncoder();
+
+  /** 含一个会话 + 普通设置 + 技能文件的备份 */
+  async function backupWithSession({ withSession = true }: { withSession?: boolean } = {}): Promise<Uint8Array> {
+    const alpha = vfsPathToKey(`${SKILLS}/alpha/SKILL.md`);
+    const manifest = {
+      formatVersion: BACKUP_FORMAT_VERSION,
+      app: 'cebian',
+      appVersion: '1.8.4',
+      createdAt: 1,
+      name: 'probe',
+      description: '',
+      encrypted: false,
+      categories: {
+        sessions: { included: true, count: withSession ? 1 : 0 },
+        settings: { included: true },
+        credentials: { included: false },
+        skillsPrompts: { included: true, fileCount: 1 },
+        memories: { included: false },
+      },
+      vfs: { skillsPrompts: { roots: SKILLS_PROMPTS_ROOTS, fileCount: 1 } },
+    } as BackupManifest;
+    return packArchive({
+      manifest,
+      files: {
+        ...(withSession
+          ? { [`sessions/${SESSION_ID}.json`]: enc.encode(JSON.stringify({ id: SESSION_ID, createdAt: 1, updatedAt: 2, messages: [] })) }
+          : {}),
+        'config.json': enc.encode('{}'),
+        [alpha]: enc.encode('---\nname: alpha\ndescription: from backup\n---\n'),
+        'vfs-index.json': enc.encode(JSON.stringify({ [alpha]: Date.now() + 60_000 })),
+      },
+    });
+  }
+
+  const plan = { strategy: 'merge' as const, categories: ['sessions', 'settings', 'skillsPrompts'] as const };
+
+  beforeEach(async () => {
+    fakeBrowser.reset();
+    vi.mocked(revokeSkillGrants).mockClear();
+    vi.mocked(restoreVfs).mockClear();
+    vi.mocked(restoreStorage).mockClear();
+    vi.mocked(prepareSessionsRestore).mockClear();
+    vi.mocked(restoreSessions).mockClear();
+    leaseFinish.mockClear();
+    await vfs.rm(`${SKILLS}/alpha`, { recursive: true, force: true });
+    await vfs.mkdir(`${SKILLS}/alpha`, { recursive: true });
+    await vfs.writeFile(`${SKILLS}/alpha/SKILL.md`, '---\nname: alpha\ndescription: local\n---\n');
+    await setSkillGrant('alpha', ['vfs.data']);
+  });
+
+  const lease = (order: string[]) => ({ nonce: 'nonce-1', assertActive: () => {}, finish: vi.fn(() => { order.push('finish'); }) });
+
+  it('先进入会话独占，再撤权、写设置、提交会话（同一个 nonce）、写文件，全部写完才结束独占', async () => {
+    const order: string[] = [];
+    vi.mocked(prepareSessionsRestore).mockImplementationOnce(async () => { order.push('prepare'); return lease(order); });
+    vi.mocked(revokeSkillGrants)
+      .mockImplementationOnce(async () => { order.push('revoke'); })
+      .mockImplementationOnce(async () => { order.push('revoke'); });
+    vi.mocked(restoreStorage).mockImplementationOnce(async () => { order.push('storage'); return { settingsWritten: 0, credentialsWritten: 0 } as never; });
+    vi.mocked(restoreSessions).mockImplementationOnce(async () => { order.push('sessions'); return { written: 1, skipped: 0, cleared: false }; });
+    vi.mocked(restoreVfs).mockImplementationOnce(async () => { order.push('vfs'); return { written: 1, skipped: 0 } as never; });
+    await restoreBackup(await backupWithSession(), undefined, { ...plan, categories: [...plan.categories] });
+    expect(order).toEqual(['prepare', 'revoke', 'storage', 'sessions', 'vfs', 'revoke', 'finish']);
+    expect(vi.mocked(prepareSessionsRestore).mock.calls[0][0].map((r) => r.id)).toEqual([SESSION_ID]);
+    expect(vi.mocked(restoreSessions).mock.calls[0][2]).toBe('nonce-1');
+  });
+
+  it('会话停不下来（超时）：什么都不写——不撤权、不动设置 / 凭据、不提交会话、不写文件', async () => {
+    vi.mocked(prepareSessionsRestore).mockRejectedValueOnce(new Error('restore cancelled, nothing changed'));
+    await expect(
+      restoreBackup(await backupWithSession(), undefined, { ...plan, categories: [...plan.categories] }),
+    ).rejects.toThrow('restore cancelled, nothing changed');
+    expect(vi.mocked(revokeSkillGrants)).not.toHaveBeenCalled();
+    expect(vi.mocked(restoreStorage)).not.toHaveBeenCalled();
+    expect(vi.mocked(restoreSessions)).not.toHaveBeenCalled();
+    expect(vi.mocked(restoreVfs)).not.toHaveBeenCalled();
+    expect(await getSkillGrant('alpha')).toBeDefined();
+    expect(await vfs.readFile(`${SKILLS}/alpha/SKILL.md`, 'utf8')).toContain('local');
+  });
+
+  it('任一步失败（撤权 / 写设置 / 提交会话 / 写文件）都结束独占', async () => {
+    vi.mocked(revokeSkillGrants).mockRejectedValueOnce(new Error('unreachable'));
+    await expect(
+      restoreBackup(await backupWithSession(), undefined, { ...plan, categories: [...plan.categories] }),
+    ).rejects.toMatchObject({ code: 'grantRevokeFailed' });
+    expect(leaseFinish).toHaveBeenCalledTimes(1);
+
+    vi.mocked(restoreStorage).mockRejectedValueOnce(new Error('quota'));
+    await expect(
+      restoreBackup(await backupWithSession(), undefined, { ...plan, categories: [...plan.categories] }),
+    ).rejects.toThrow('quota');
+    expect(leaseFinish).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(restoreSessions)).not.toHaveBeenCalled();
+
+    vi.mocked(restoreSessions).mockRejectedValueOnce(new Error('commit failed'));
+    await expect(
+      restoreBackup(await backupWithSession(), undefined, { ...plan, categories: [...plan.categories] }),
+    ).rejects.toThrow('commit failed');
+    expect(leaseFinish).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(restoreVfs)).not.toHaveBeenCalled();
+
+    vi.mocked(restoreVfs).mockRejectedValueOnce(new Error('disk full'));
+    await expect(
+      restoreBackup(await backupWithSession(), undefined, { ...plan, categories: [...plan.categories] }),
+    ).rejects.toThrow('disk full');
+    expect(leaseFinish).toHaveBeenCalledTimes(4);
+  });
+
+  it('独占中途丢了（background 重启 / 端口断开）：停下，不再写后面的数据源', async () => {
+    const order: string[] = [];
+    let active = true;
+    vi.mocked(prepareSessionsRestore).mockImplementationOnce(async () => ({
+      nonce: 'nonce-1',
+      assertActive: () => {
+        if (!active) throw new Error('restore expired');
+      },
+      finish: () => { order.push('finish'); },
+    }));
+    vi.mocked(restoreSessions).mockImplementationOnce(async () => {
+      order.push('sessions');
+      active = false;
+      return { written: 1, skipped: 0, cleared: false };
+    });
+    await expect(
+      restoreBackup(await backupWithSession(), undefined, { ...plan, categories: [...plan.categories] }),
+    ).rejects.toThrow('restore expired');
+    // 工作区文件一个都没写
+    expect(await vfs.readFile(`${SKILLS}/alpha/SKILL.md`, 'utf8')).toContain('local');
+    expect(order).toEqual(['sessions', 'finish']);
+  });
+
+  it('不恢复会话、或合并一个空的会话集时不进入独占', async () => {
+    await restoreBackup(await backupWithSession(), undefined, { strategy: 'merge', categories: ['settings'] });
+    expect(vi.mocked(prepareSessionsRestore)).not.toHaveBeenCalled();
+
+    const emptySessions = await backupWithSession({ withSession: false });
+    const result = await restoreBackup(emptySessions, undefined, { strategy: 'merge', categories: ['sessions'] });
+    expect(vi.mocked(prepareSessionsRestore)).not.toHaveBeenCalled();
+    expect(vi.mocked(restoreSessions)).not.toHaveBeenCalled();
+    expect(result.sessions).toEqual({ written: 0, skipped: 0, cleared: false });
+
+    // 替换一个空集会清空本地，仍要进入独占
+    await restoreBackup(emptySessions, undefined, { strategy: 'replace', categories: ['sessions'] });
+    expect(vi.mocked(prepareSessionsRestore)).toHaveBeenCalledOnce();
+  });
+});

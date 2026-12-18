@@ -169,6 +169,9 @@ export async function restoreVfs(
   backupMtimes: VfsIndex,
   targetRoots: string[],
   strategy: RestoreStrategy,
+  /** 每个破坏性写入（清空根 / 写文件）之前调用，抛错就停下不再写。会话恢复的独占丢了时据此
+   *  停住，不让工作区写入落在独占放开之后（issue #101）。 */
+  assertCanWrite?: () => void,
 ): Promise<VfsRestoreResult> {
   const normRoots = targetRoots.map(normalizePath);
   const targetKeys = Object.keys(files).filter(
@@ -191,9 +194,11 @@ export async function restoreVfs(
 
   let cleared = 0;
   for (const root of plan.clearRoots) {
-    if (await clearDirContents(root)) cleared++;
+    assertCanWrite?.();
+    if (await clearDirContents(root, assertCanWrite)) cleared++;
   }
   for (const key of plan.toWrite) {
+    assertCanWrite?.();
     await vfs.writeFile(vfsKeyToPath(key), files[key]);
   }
 
@@ -201,15 +206,40 @@ export async function restoreVfs(
 }
 
 /** 清空一个目录的「内容」、保留目录节点本身（受保护根恒为目录，见 PROTECTED_VFS_ROOTS）。
- *  逐个删子项而非 rm 整个根。VFS 根 `/` 永不在此操作（守卫）。返回是否清了内容。 */
-async function clearDirContents(root: string): Promise<boolean> {
+ *  逐个删子项而非 rm 整个根。VFS 根 `/` 永不在此操作（守卫）。返回是否清了内容。
+ *  `assertCanWrite` 见 restoreVfs：每删一项之前都检查，中途失效就抛错停下，不再继续删。 */
+async function clearDirContents(root: string, assertCanWrite?: () => void): Promise<boolean> {
   const norm = normalizePath(root);
   // VFS 根永不清空——它不是任何分类的合法清空目标，仅作兜底守卫。
   if (norm === '/') return false;
   if (!(await vfs.exists(norm))) return false;
   const names = await vfs.readdir(norm);
   for (const name of names) {
-    await vfs.rm(`${norm}/${name}`, { recursive: true, force: true });
+    await removeEntry(`${norm}/${name}`, assertCanWrite);
   }
   return true;
+}
+
+/** 递归删除一项（文件 / 符号链接直接删，目录先删内容再删自身，不跟随符号链接）。不用
+ *  `vfs.rm({ recursive })`：它一口气删完，中途没法停。每一层、每一项删之前都调
+ *  `assertCanWrite`。已经不存在的项跳过。 */
+async function removeEntry(path: string, assertCanWrite?: () => void): Promise<void> {
+  let info;
+  try {
+    info = await vfs.lstat(path);
+  } catch (err) {
+    if ((err as { code?: string }).code === 'ENOENT') return;
+    throw err;
+  }
+  if (info.isDirectory()) {
+    assertCanWrite?.();
+    for (const name of await vfs.readdir(path)) {
+      await removeEntry(`${path}/${name}`, assertCanWrite);
+    }
+    assertCanWrite?.();
+    await vfs.rmdir(path);
+    return;
+  }
+  assertCanWrite?.();
+  await vfs.unlink(path);
 }

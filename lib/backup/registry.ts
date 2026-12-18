@@ -45,6 +45,8 @@ import {
   type CustomProviderConfig,
   type BuiltinExtraModels,
 } from '@/lib/persistence/storage';
+import { latestSessionRestore } from '@/lib/persistence/session-restore';
+import { normalizeExtraModels } from '@/lib/providers/extra-models';
 
 /**
  * 一个 storage item 在备份中的归属：
@@ -402,6 +404,8 @@ export const BACKUP_REGISTRY: BackupEntry<any>[] = [
   entry({ item: mobileEmulatedTabs, storageClass: 'exclude' }),
   // 「在侧边栏继续」的一次性交接标记（派生，备份无意义）。
   entry({ item: pendingSidePanelHandoff, storageClass: 'exclude' }),
+  // 最近一次会话恢复的通知（页面据此作废会话缓存的运行时信号）。
+  entry({ item: latestSessionRestore, storageClass: 'exclude' }),
   entry({ item: settingsFilePanelWidth, storageClass: 'exclude' }),
   entry({ item: lastSettingsSection, storageClass: 'exclude' }),
   entry({ item: updateNoticeState, storageClass: 'exclude' }),

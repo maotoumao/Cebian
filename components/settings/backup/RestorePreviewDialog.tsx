@@ -173,6 +173,10 @@ export function RestorePreviewDialog({ open, onOpenChange, manifest, onConfirm, 
             </RadioGroup>
           </div>
 
+          {selected.has('sessions') && (
+            <p className="text-xs text-muted-foreground">{t('settings.backup.restore.sessionsStopHint')}</p>
+          )}
+
           {!anySelected && (
             <p className="text-xs text-destructive">{t('settings.backup.restore.nothingSelected')}</p>
           )}

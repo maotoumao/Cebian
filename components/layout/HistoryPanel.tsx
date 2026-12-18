@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArchiveRestore, ArrowLeft, MessageSquare, Pin, PinOff, Trash2, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { Archive, ArchiveRestore, ArrowLeft, MessageSquare, Pin, PinOff, Search, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   Accordion,
@@ -11,9 +12,13 @@ import {
 import { type SessionMeta } from '@/lib/ipc/protocol';
 import type { SessionPlacement } from '@/lib/persistence/db';
 import { useSessionList } from '@/hooks/useSessionList';
+import { SEARCH_MAX_SESSIONS, useSessionSearch } from '@/hooks/useSessionSearch';
+import { clearSearchHighlight, type MessageFocus } from '@/hooks/useMessageFocus';
+import type { SearchHit } from '@/lib/agent/session-search';
 import { COLLAPSED_BUCKETS, groupSessions } from '@/components/layout/history-grouping';
 import { rangeBetween, visibleOrder } from '@/components/layout/history-selection';
 import { HistorySessionRow } from '@/components/layout/HistorySessionRow';
+import { flattenHits, hitOptionId, HistorySearchResults } from '@/components/layout/HistorySearchResults';
 import { toast } from 'sonner';
 import { showConfirm } from '@/lib/ui/dialog';
 import { t } from '@/lib/i18n';
@@ -21,8 +26,20 @@ import { t } from '@/lib/i18n';
 interface HistoryPanelProps {
   open: boolean;
   onClose: () => void;
-  onSelectSession: (sessionId: string) => void;
+  /** 打开会话；从搜索结果打开时带上要定位的消息（issue #101）。 */
+  onSelectSession: (sessionId: string, focus?: MessageFocus) => void;
   onDeleteSession?: (sessionId: string) => void;
+}
+
+/** 把 `el` 滚进它所在 ScrollArea 视口的可见范围（只动这个视口，不用 scrollIntoView——
+ *  它会连带滚动外层容器，#91）。 */
+function scrollIntoViewport(el: HTMLElement): void {
+  const viewport = el.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+  if (!viewport) return;
+  const vr = viewport.getBoundingClientRect();
+  const er = el.getBoundingClientRect();
+  if (er.top < vr.top) viewport.scrollTop -= vr.top - er.top;
+  else if (er.bottom > vr.bottom) viewport.scrollTop += er.bottom - vr.bottom;
 }
 
 function formatRelativeTime(timestamp: number): string {
@@ -43,6 +60,59 @@ export function HistoryPanel({ open, onClose, onSelectSession, onDeleteSession }
   // 列表 + 删除 + 置顶/归档都走 useSessionList 持有的那一条长连接端口。列表带着后台才
   // 知道的 `isRunning`（DB 不知道哪些 agent 正在流式），所以不能直接读库。
   const { sessions, loading, remove, setPlacement, rename } = useSessionList(open);
+
+  // 跨会话关键词搜索（issue #101）：有查询词时结果替换整个列表。面板关上再打开时保留查询词，
+  // 方便从同一批结果里接着点下一处。
+  const [query, setQuery] = useState('');
+  const searching = query.trim() !== '';
+  const search = useSessionSearch(sessions, query);
+  const flatHits = useMemo(() => flattenHits(search.results), [search.results]);
+  const [activeHit, setActiveHit] = useState(0);
+  const resultsId = useId();
+  // 换了查询词：回到第一条，并清掉聊天区里上一次跳转留下的命中高亮
+  useEffect(() => {
+    setActiveHit(0);
+    if (search.query) clearSearchHighlight();
+  }, [search.query]);
+  // 结果变少时夹紧
+  useEffect(() => {
+    setActiveHit((i) => Math.min(i, Math.max(0, flatHits.length - 1)));
+  }, [flatHits.length]);
+  useEffect(() => {
+    if (!searching) return;
+    const el = document.getElementById(hitOptionId(resultsId, activeHit));
+    if (el) scrollIntoViewport(el);
+  }, [activeHit, resultsId, searching]);
+
+  const openHit = (sessionId: string, hit: SearchHit) => {
+    onSelectSession(sessionId, hit.entryId ? { entryId: hit.entryId, query: search.query } : undefined);
+  };
+
+  const onSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // IME 组词中的方向键 / Enter 属于输入法
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Escape') {
+      if (!query) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setQuery('');
+      return;
+    }
+    if (!searching || flatHits.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveHit((i) => Math.min(i + 1, flatHits.length - 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveHit((i) => Math.max(i - 1, 0));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      // 防抖窗口里显示的还是上一个查询词的结果，不能拿它当这次输入的答案
+      if (query.trim() !== search.query) return;
+      const target = flatHits[activeHit] ?? flatHits[0];
+      openHit(target.sessionId, target.hit);
+    }
+  };
 
   // 分组边界只随列表变化重算（`Date.now()` 不进依赖）；每行的相对时间则在每次渲染时
   // 现算，免得面板长时间开着而时间文案冻在最后一次列表更新的时刻。
@@ -259,23 +329,73 @@ export function HistoryPanel({ open, onClose, onSelectSession, onDeleteSession }
         )}
       </div>
 
+      {!selectionMode && (
+        <div className="px-5 pt-3">
+          <div className="relative">
+            <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              role="combobox"
+              aria-expanded={searching}
+              aria-controls={resultsId}
+              aria-autocomplete="list"
+              aria-activedescendant={searching && flatHits.length > 0 ? hitOptionId(resultsId, activeHit) : undefined}
+              aria-label={t('common.historySearch.placeholder')}
+              placeholder={t('common.historySearch.placeholder')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onFocus={search.warm}
+              onKeyDown={onSearchKeyDown}
+              className="h-8 pl-8 pr-8 [&::-webkit-search-cancel-button]:hidden"
+            />
+            {query && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground"
+                aria-label={t('common.historySearch.clear')}
+                title={t('common.historySearch.clear')}
+                onClick={() => setQuery('')}
+              >
+                <X className="size-3.5" />
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Body */}
       <ScrollArea className="flex-1 min-h-0">
         <div className="px-5 py-3">
-          {loading && (
+          {searching && (
+            <HistorySearchResults
+              listId={resultsId}
+              status={search.status}
+              query={search.query}
+              results={search.results}
+              limited={search.limited}
+              maxSessions={SEARCH_MAX_SESSIONS}
+              activeIndex={activeHit}
+              formatTime={formatRelativeTime}
+              onOpenHit={openHit}
+              onActiveIndexChange={setActiveHit}
+            />
+          )}
+
+          {!searching && loading && (
             <div className="text-center text-sm text-muted-foreground py-12">
               {t('common.loading')}
             </div>
           )}
 
-          {!loading && sessions.length === 0 && (
+          {!searching && !loading && sessions.length === 0 && (
             <div className="flex flex-col items-center gap-2 py-16 text-center">
               <MessageSquare className="size-8 text-muted-foreground" />
               <p className="text-sm text-muted-foreground">{t('common.empty.history')}</p>
             </div>
           )}
 
-          {!loading && groups.length > 0 && (
+          {!searching && !loading && groups.length > 0 && (
             <Accordion type="multiple" value={openBuckets} onValueChange={setOpenBuckets}>
               {groups.map((group) => (
                 <AccordionItem key={group.bucket} value={group.bucket} className="border-b-0">

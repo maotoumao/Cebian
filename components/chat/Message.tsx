@@ -91,10 +91,13 @@ export function UserMessageBubble({
   onEdit,
   branch,
   sessionId,
+  entryId,
   turnAnchor,
 }: {
   msg?: Message;
   children?: ReactNode;
+  /** 该消息在会话树里的 entry id，渲染为 `data-entry-id`，供按 entry 找到消息节点（如跨会话搜索后的跳转定位、测试）；未落树的消息没有。 */
+  entryId?: string;
   /** 是否作为「上一条 / 下一条提问」导航的锚点（#89）：只有真实的用户提问才是，
    *  交互式工具结果复用这个气泡时不传。 */
   turnAnchor?: boolean;
@@ -201,7 +204,8 @@ export function UserMessageBubble({
             <QuoteBlock key={`quote-${i}`} text={q.text} sourceUrl={q.sourceUrl} sourceTitle={q.sourceTitle} />
           ))}
           {hasText && (
-            <div className="chat-text-body chat-font leading-relaxed whitespace-pre-wrap break-all">
+            // data-message-text：消息正文（历史搜索跳转后只在这里高亮命中词，见 hooks/useMessageFocus.ts）
+            <div data-message-text className="chat-text-body chat-font leading-relaxed whitespace-pre-wrap break-all">
               {bubble}
             </div>
           )}
@@ -362,6 +366,16 @@ export function CompactionPlaceholder() {
   );
 }
 
+/** 发送 / 重试 / 编辑在等备份恢复结束时的占位消息（issue #101）：同压缩占位的外壳，期间点停止
+ *  会取消这一轮、不再发出。 */
+export function RestoreWaitPlaceholder() {
+  return (
+    <AgentMessage>
+      <span className="text-xs italic text-muted-foreground/80">{t('chat.restoreWait.status')}</span>
+    </AgentMessage>
+  );
+}
+
 /* ─── Agent Message ─── */
 
 /**
@@ -419,9 +433,12 @@ export function AgentMessage({
   onRetry,
   onFork,
   branch,
+  entryId,
 }: {
   children?: ReactNode;
   isStreaming?: boolean;
+  /** 该回复在会话树里的 entry id，渲染为 `data-entry-id`，用途同 UserMessageBubble；流式中未落树时没有。 */
+  entryId?: string;
   showHeader?: boolean;
   /** Meta is rendered as soon as `!isStreaming`; the copy button inside the
    * row is gated on `copyText` (skipped for pure tool-call turns). */
@@ -438,7 +455,7 @@ export function AgentMessage({
   // 朗读按钮惰性读取这个容器的 DOM 文本（见 extractSpeakText），避免提前求值。
   const contentRef = useRef<HTMLDivElement>(null);
   return (
-    <div className={`self-start w-full ${showHeader ? '' : '-mt-1'}`}>
+    <div className={`self-start w-full ${showHeader ? '' : '-mt-1'}`} data-entry-id={entryId}>
       {showHeader && (
         <div className="flex items-center gap-2 mb-2 text-xs text-muted-foreground font-medium">
           <Bot className="size-3.5 text-primary" />
@@ -488,6 +505,7 @@ function openCitationFromChat(url: string): void {
 export function AgentTextBlock({ content, streaming }: { content: string; streaming?: boolean }) {
   // data-speech-content：标记「可朗读的回复正文」，供 extractSpeakText 只读此子树，
   // 从而跳过 thinking / 工具卡片 / 错误提示等同处一个容器下的其它块。
+  // data-message-text：同一块正文，供历史搜索跳转后的命中词高亮使用（hooks/useMessageFocus.ts）。
   return (
     <div data-speech-content data-message-text className="chat-text-body chat-font">
       <MarkdownRenderer content={content} normalizeMath streaming={streaming} onCitationClick={openCitationFromChat} />

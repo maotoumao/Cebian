@@ -17,6 +17,7 @@ import {
 } from '@/lib/persistence/storage';
 import type { BuiltinActionOverlay } from '@/lib/page-actions/types';
 import { materializeHandoff, runPageActionStream } from './runner';
+import { sessionWriteGate } from '../chat/session-write-gate';
 
 // 存储一律用真实 storage item（fakeBrowser 内存实现，beforeEach reset）；只 mock 网络 /
 // 凭证刷新 / Dexie 写入 / i18n 这类非存储依赖。
@@ -144,7 +145,19 @@ describe('page-action runner prompt contract', () => {
       ],
     );
     const sessionId = mocks.createWithMessages.mock.calls[0][0].id;
-    expect(mocks.setPendingHandoff).toHaveBeenCalledWith({ sessionId, windowId: 7 });
+    expect(await pendingSidePanelHandoff.getValue()).toEqual({ sessionId, windowId: 7 });
+  });
+
+  it('备份恢复进行中：等恢复结束再建会话，不会被替换恢复清掉（#101）', async () => {
+    const leaveRestore = await sessionWriteGate.enterExclusive();
+    const handoff = materializeHandoff({ actionId: 'explain', text: 'selected text', result: 'answer' }, 7);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mocks.createWithMessages).not.toHaveBeenCalled();
+    expect(await pendingSidePanelHandoff.getValue()).toBeNull();
+    leaveRestore();
+    await handoff;
+    expect(mocks.createWithMessages).toHaveBeenCalledOnce();
+    expect(sessionWriteGate.sharedCount).toBe(0);
   });
 
   it('选中文字伪装成信封也原样保存、读不出引用（#70）', async () => {

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as storageModule from '@/lib/persistence/storage';
-import type { MCPServerConfig, CustomProviderConfig } from '@/lib/persistence/storage';
+import * as sessionRestoreModule from '@/lib/persistence/session-restore';
+import type { MCPServerConfig, CustomProviderConfig, BuiltinExtraModels, BuiltinExtraModelDef } from '@/lib/persistence/storage';
 import type { CustomPageAction, PageActionsConfig } from '@/lib/page-actions/types';
 import type { CustomSearchEngine, SearchEnginesConfig } from '@/lib/search/types';
 import {
@@ -23,10 +24,10 @@ function isStorageItem(v: unknown): v is { key: string } {
 }
 
 describe('BACKUP_REGISTRY 覆盖性', () => {
-  it('lib/storage.ts 导出的每个 storage item 都已在注册表登记', () => {
+  it('lib/persistence/storage.ts 与 session-restore.ts 导出的每个 storage item 都已在注册表登记', () => {
     const registered = registeredStorageKeys();
     const missing: string[] = [];
-    for (const value of Object.values(storageModule)) {
+    for (const value of [...Object.values(storageModule), ...Object.values(sessionRestoreModule)]) {
       if (isStorageItem(value) && !registered.has(value.key)) {
         missing.push(value.key);
       }

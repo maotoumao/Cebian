@@ -1,5 +1,7 @@
+import 'fake-indexeddb/auto';
 import { describe, it, expect } from 'vitest';
-import { planVfsWrites, type VfsIndex } from '@/lib/backup/sources/vfs';
+import { planVfsWrites, restoreVfs, type VfsIndex } from '@/lib/backup/sources/vfs';
+import { vfs } from '@/lib/persistence/vfs';
 import { VFS_PREFIX, MEMORIES_ROOTS } from '@/lib/backup/payload-format';
 
 const SKILLS = '/home/user/.cebian/skills';
@@ -160,5 +162,38 @@ describe('planVfsWrites — 命名空间守卫', () => {
     const index: VfsIndex = { [good]: 1 };
     const plan = planVfsWrites(keys, index, {}, NO_DIRS, [WORKSPACES], 'replace');
     expect(plan.toWrite).toEqual([good]);
+  });
+});
+
+describe('restoreVfs — 写入许可中途失效（#101）', () => {
+  const ROOT = `${WORKSPACES}/abort-probe`;
+
+  it('清空根目录时逐项检查：失效后立即抛错，剩下的文件（含深层）不再删除，也不写备份文件', async () => {
+    await vfs.rm(ROOT, { recursive: true, force: true });
+    await vfs.mkdir(`${ROOT}/a/deep`, { recursive: true });
+    await vfs.writeFile(`${ROOT}/a/deep/1.txt`, 'one');
+    await vfs.writeFile(`${ROOT}/a/deep/2.txt`, 'two');
+    await vfs.writeFile(`${ROOT}/a/deep/3.txt`, 'three');
+    const backupKey = k(`${ROOT}/restored.txt`);
+    let allowed = 2;
+    const assertCanWrite = () => {
+      if (allowed-- <= 0) throw new Error('restore expired');
+    };
+    await expect(
+      restoreVfs({ [backupKey]: new TextEncoder().encode('backup') }, { [backupKey]: 1 }, [ROOT], 'replace', assertCanWrite),
+    ).rejects.toThrow('restore expired');
+    // 入口一次 + 进入 a 一次后失效：a/deep 下一个文件都没删
+    expect((await vfs.readdir(`${ROOT}/a/deep`)).sort()).toEqual(['1.txt', '2.txt', '3.txt']);
+    expect(await vfs.exists(`${ROOT}/restored.txt`)).toBe(false);
+  });
+
+  it('一直有效：照常清空并写入', async () => {
+    await vfs.rm(ROOT, { recursive: true, force: true });
+    await vfs.mkdir(`${ROOT}/a/deep`, { recursive: true });
+    await vfs.writeFile(`${ROOT}/a/deep/1.txt`, 'one');
+    const backupKey = k(`${ROOT}/restored.txt`);
+    const result = await restoreVfs({ [backupKey]: new TextEncoder().encode('backup') }, { [backupKey]: 1 }, [ROOT], 'replace', () => {});
+    expect(result).toMatchObject({ written: 1, cleared: 1 });
+    expect(await vfs.readdir(ROOT)).toEqual(['restored.txt']);
   });
 });
