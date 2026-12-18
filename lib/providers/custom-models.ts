@@ -1,5 +1,5 @@
-import type { Api, Model } from '@earendil-works/pi-ai';
-import type { CustomProviderConfig, CustomModelDef } from '@/lib/persistence/storage';
+import type { Api, Model, OpenAICompletionsCompat, ThinkingLevelMap } from '@earendil-works/pi-ai';
+import type { CustomProviderConfig, CustomModelDef, ThinkingFormat } from '@/lib/persistence/storage';
 import { t } from '@/lib/i18n';
 
 /** Prefix used to distinguish custom providers from built-in ones */
@@ -22,6 +22,43 @@ export function customProviderId(provider: string): string {
 
 export const DEFAULT_CONTEXT_WINDOW = 128000;
 export const DEFAULT_MAX_TOKENS = 0;
+
+const THINKING_FORMATS: readonly ThinkingFormat[] = ['openai', 'deepseek', 'qwen', 'qwen-chat-template', 'openrouter'];
+
+function isThinkingFormat(value: unknown): value is ThinkingFormat {
+  return typeof value === 'string' && (THINKING_FORMATS as readonly string[]).includes(value);
+}
+
+/**
+ * 按用户选的思考参数格式，生成要并进 Model 的 compat 项与 thinkingLevelMap（#66）。
+ * 未开推理或格式为「自动」时返回 undefined——Model 与改动前完全一致，交给 pi-ai 按地址探测。
+ */
+function thinkingConfig(
+  model: CustomModelDef,
+): { compat: OpenAICompletionsCompat; thinkingLevelMap?: ThinkingLevelMap } | undefined {
+  // 字段可能来自手改 / 异常备份（恢复时不校验模型字段类型），运行时类型不对一律按缺省处理，
+  // 避免一个坏字段让整张模型列表枚举抛错
+  const format = isThinkingFormat(model.thinkingFormat) ? model.thinkingFormat : undefined;
+  if (!model.reasoning || !format) return undefined;
+  const compat: OpenAICompletionsCompat = { thinkingFormat: format };
+  if (format === 'openai') {
+    // 选 openai 格式就是要发 reasoning_effort，强制打开，不受地址探测影响
+    compat.supportsReasoningEffort = true;
+    // 关闭思考时 pi-ai 只在 thinkingLevelMap.off 为字符串时才发 reasoning_effort；
+    // 只设 off 不影响其他档位（null 才表示「不支持关闭」，这里从不写 null）
+    const off = typeof model.offReasoningEffort === 'string' ? model.offReasoningEffort.trim() : '';
+    if (off) return { compat, thinkingLevelMap: { off } };
+    return { compat };
+  }
+  if (format === 'deepseek' || format === 'qwen') {
+    if (typeof model.supportsReasoningEffort === 'boolean') {
+      compat.supportsReasoningEffort = model.supportsReasoningEffort;
+    }
+  }
+  // DeepSeek 思考模式要求历史 assistant 消息回传 reasoning_content，官方地址的探测结果即为 true
+  if (format === 'deepseek') compat.requiresReasoningContentOnAssistantMessages = true;
+  return { compat };
+}
 
 /** Convert a CustomProviderConfig + CustomModelDef into a pi-ai Model object */
 export function toModel(config: CustomProviderConfig, model: CustomModelDef): Model<Api> {
@@ -46,6 +83,11 @@ export function toModel(config: CustomProviderConfig, model: CustomModelDef): Mo
     //   静默忽略，导致「最大输出」设置不生效、被服务端默认上限截断 (#54)
     compat: { supportsDeveloperRole: false, maxTokensField: 'max_tokens' },
   };
+  const thinking = thinkingConfig(model);
+  if (thinking) {
+    base.compat = { ...base.compat, ...thinking.compat };
+    if (thinking.thinkingLevelMap) base.thinkingLevelMap = thinking.thinkingLevelMap;
+  }
   // 用户自定义请求头并进 model.headers（pi-ai 会合并进请求头）；仅非空时附加
   if (config.headers && Object.keys(config.headers).length > 0) {
     base.headers = config.headers;

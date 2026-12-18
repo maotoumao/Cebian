@@ -5,7 +5,8 @@ import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { AccordionItem, AccordionContent, AccordionTrigger } from '@/components/ui/accordion';
-import type { CustomModelDef } from '@/lib/persistence/storage';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import type { CustomModelDef, ThinkingFormat } from '@/lib/persistence/storage';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS } from '@/lib/providers/custom-models';
 import { formatCompactCount } from '@/lib/utils';
 import { t } from '@/lib/i18n';
@@ -20,7 +21,44 @@ function parseTokenInput(raw: string): number | undefined {
 }
 
 /** 单个模型可在展开区调整的配置项补丁。 */
-type ModelFieldPatch = Partial<Pick<CustomModelDef, 'contextWindow' | 'maxTokens' | 'toolCalling'>>;
+type ModelFieldPatch = Partial<Pick<
+  CustomModelDef,
+  'contextWindow' | 'maxTokens' | 'toolCalling' | 'thinkingFormat' | 'offReasoningEffort' | 'supportsReasoningEffort'
+>>;
+
+/** 下拉里「自动」的取值：Radix Select 不接受空字符串作为选项值，存储时转回 undefined */
+const AUTO_THINKING_FORMAT = 'auto';
+
+/** 思考参数格式下拉的选项（标签在渲染时取，跟随界面语言） */
+const THINKING_FORMAT_OPTIONS: { value: ThinkingFormat | typeof AUTO_THINKING_FORMAT; getLabel: () => string }[] = [
+  { value: AUTO_THINKING_FORMAT, getLabel: () => t('provider.form.thinkingFormatAuto') },
+  { value: 'openai', getLabel: () => t('provider.form.thinkingFormatOpenai') },
+  { value: 'deepseek', getLabel: () => t('provider.form.thinkingFormatDeepseek') },
+  { value: 'qwen', getLabel: () => t('provider.form.thinkingFormatQwen') },
+  { value: 'qwen-chat-template', getLabel: () => t('provider.form.thinkingFormatQwenChatTemplate') },
+  { value: 'openrouter', getLabel: () => t('provider.form.thinkingFormatOpenrouter') },
+];
+
+/**
+ * 切换格式时一并重置只属于某种格式的从属字段，避免旧格式的残值留在存储里：
+ * 选 openai 预填 `none`（选它的目的就是让「关闭」发出 reasoning_effort）；选 deepseek / qwen
+ * 显式写 `supportsReasoningEffort: true`——pi-ai 对部分地址（NVIDIA、Together 等）自动检测为
+ * false，开关若靠「缺省」表达开启，显示为开却不发送；其余格式清空。
+ */
+function thinkingFormatPatch(value: string): ModelFieldPatch {
+  const format = value === AUTO_THINKING_FORMAT ? undefined : (value as ThinkingFormat);
+  return {
+    thinkingFormat: format,
+    offReasoningEffort: format === 'openai' ? 'none' : undefined,
+    supportsReasoningEffort: format === 'deepseek' || format === 'qwen' ? true : undefined,
+  };
+}
+
+/** 上下文窗口 / 最大输出留空时实际采用的值。 */
+interface TokenDefaults {
+  contextWindow: number;
+  maxTokens: number;
+}
 
 interface ModelListItemProps {
   model: CustomModelDef;
@@ -43,6 +81,9 @@ export function ModelListItem({ model, onToggleReasoning, onToggleImage, onRemov
   const ctxId = useId();
   const maxId = useId();
   const toolsId = useId();
+  const thinkingFormatId = useId();
+  const offEffortId = useId();
+  const sendEffortId = useId();
 
   const ctxChip = model.contextWindow != null && model.contextWindow !== DEFAULT_CONTEXT_WINDOW
     ? formatCompactCount(model.contextWindow)
@@ -131,6 +172,55 @@ export function ModelListItem({ model, onToggleReasoning, onToggleImage, onRemov
             />
           </div>
           <p className="text-[0.6rem] text-muted-foreground">{t('provider.form.toolCallingHint')}</p>
+          {showThinkingFormat && model.reasoning && (
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor={thinkingFormatId} className="text-[0.65rem] text-muted-foreground">{t('provider.form.thinkingFormat')}</Label>
+                <Select
+                  value={model.thinkingFormat ?? AUTO_THINKING_FORMAT}
+                  onValueChange={value => onFieldChange(model.modelId, thinkingFormatPatch(value))}
+                >
+                  <SelectTrigger id={thinkingFormatId} size="sm" className="h-7 min-w-0 max-w-[60%] text-xs bg-background">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {THINKING_FORMAT_OPTIONS.map(option => (
+                      <SelectItem key={option.value} value={option.value} className="text-xs">
+                        {option.getLabel()}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {model.thinkingFormat === 'openai' && (
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor={offEffortId} className="text-[0.65rem] text-muted-foreground">{t('provider.form.offReasoningEffort')}</Label>
+                  <Input
+                    id={offEffortId}
+                    value={model.offReasoningEffort ?? ''}
+                    // 空白存成 undefined：关闭思考时不发送 reasoning_effort
+                    onChange={e => onFieldChange(model.modelId, { offReasoningEffort: e.target.value.trim() || undefined })}
+                    placeholder={t('provider.form.offReasoningEffortPlaceholder')}
+                    className="h-7 w-32 text-xs font-mono bg-background"
+                  />
+                </div>
+              )}
+              {(model.thinkingFormat === 'deepseek' || model.thinkingFormat === 'qwen') && (
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor={sendEffortId} className="text-[0.65rem] text-muted-foreground">{t('provider.form.sendReasoningEffort')}</Label>
+                  <Switch
+                    id={sendEffortId}
+                    // 选格式时已显式写入 true / false；缺省只可能来自手改或异常数据，按「开」显示，
+                    // 一经切换即写入显式值，保证显示与实际请求一致
+                    checked={model.supportsReasoningEffort ?? true}
+                    onCheckedChange={checked => onFieldChange(model.modelId, { supportsReasoningEffort: checked })}
+                    className="scale-75"
+                  />
+                </div>
+              )}
+              <p className="text-[0.6rem] text-muted-foreground">{t('provider.form.thinkingFormatHint')}</p>
+            </div>
+          )}
         </div>
       </AccordionContent>
     </AccordionItem>
