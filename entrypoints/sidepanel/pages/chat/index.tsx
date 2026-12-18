@@ -1,16 +1,11 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { ArrowDown, Paperclip } from 'lucide-react';
+import { Paperclip } from 'lucide-react';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Button } from '@/components/ui/button';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
 import { ChatInput, type ChatInputHandle } from '@/components/chat/ChatInput';
 import { WelcomeScreen } from '@/components/chat/WelcomeScreen';
+import { ChatScrollControls } from '@/components/chat/ChatScrollControls';
 import {
   UserMessageBubble,
   AgentMessage,
@@ -240,7 +235,7 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
   // as soon as the user scrolls up. Resumes when the user scrolls back near
   // the bottom. Driven internally by ResizeObserver, so no `messages`-dep
   // effect needed here.
-  const { scrollRef, isAtBottom, scrollToBottom } = useStickToBottom();
+  const { scrollRef, isAtBottom, scrollToBottom, scrollToElement, getViewport } = useStickToBottom();
 
   // Force-pin to bottom when switching sessions or opening a fresh chat.
   useEffect(() => {
@@ -420,6 +415,7 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
                 <UserMessageBubble
                   key={`user-${entryId ?? idx}`}
                   msg={msg}
+                  turnAnchor
                   sessionId={activeSessionId}
                   onEdit={canEdit && entryId ? (text) => handleEdit(entryId, text) : undefined}
                   branch={branch
@@ -734,22 +730,12 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
         </div>
       </ScrollArea>
 
-        {!isAtBottom && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="secondary"
-                size="icon"
-                aria-label={t('chat.session.scrollToBottom')}
-                onClick={() => scrollToBottom({ force: true })}
-                className="absolute bottom-3 right-3 size-8 rounded-full shadow-md border border-border/60 bg-background/90 backdrop-blur hover:bg-background"
-              >
-                <ArrowDown className="size-4" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t('chat.session.scrollToBottom')}</TooltipContent>
-          </Tooltip>
-        )}
+        <ChatScrollControls
+          isAtBottom={isAtBottom}
+          onScrollToBottom={() => scrollToBottom({ force: true })}
+          getViewport={getViewport}
+          scrollToElement={scrollToElement}
+        />
       </div>
 
       <ChatInput
