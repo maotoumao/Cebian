@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.9.0 - 2026-12-18
+
 ### 新增 / Added
 
 - 新增模型：MiniMax-M4（MiniMax、MiniMax (CN)、OpenCode Go、OpenRouter、Vercel AI Gateway），GLM-5.4（Mistral、OpenCode Go、OpenRouter、Vercel AI Gateway），Step 5（OpenCode Go、OpenRouter、Together AI、Vercel AI Gateway），OpenRouter 的 Claude Mythos 5 / 5.1 / 5.2、GPT-5.6 Cyber 与 Qwen4 35B A3B，NVIDIA NIM 的 Mistral Large 4、Kimi K3.1 Pro、Inkling 2 Mini / Small 与 Nemotron 3.5 Bolt E4B，Xiaomi MiMo Plan (CN) 的 MiMo-V2.6-Pro-UltraSpeed，GPT-6.3 Astra（OpenAI、OpenAI Codex、OpenRouter、Vercel AI Gateway），Together AI 的 DeepSeek V4.1 Flash 1017 Spot；其余提供商的内置模型列表也同步到了最新
