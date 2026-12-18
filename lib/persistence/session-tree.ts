@@ -526,13 +526,13 @@ class DexieSessionRepo implements SessionRepo<SessionTreeMeta, SessionTreeCreate
   }
 
   /** 逐出单个会话的 storage 缓存（不 tombstone——数据仍有效，只是盘上日志被
-   *  外部重写，如迁移懒重试）。下次 open 从盘上重放最新日志。 */
+   *  外部重写，如迁移懒重试、合并恢复）。下次 open 从盘上重放最新日志。 */
   evict(id: string): void {
     this.storages.delete(id);
   }
 
-  /** 清空全部 storage 缓存（备份恢复后调用）。调用方需自行保证没有仍在使用
-   *  旧句柄的活 agent（恢复流程的既有限制）。 */
+  /** 清空全部 storage 缓存（替换恢复提交后调用）。调用方需保证没有仍在使用旧句柄的
+   *  活 agent——恢复流程提交前停下全部会话、提交后拆掉它们的 agent（issue #101）。 */
   evictAll(): void {
     this.storages.clear();
   }

@@ -22,6 +22,23 @@ common:
     older: "更早"
     pinned: "置顶"
     archived: "已归档"
+  # 历史面板的跨对话关键词搜索（issue #101）
+  historySearch:
+    placeholder: "搜索对话内容…"
+    clear: "清除搜索"
+    searching: "搜索中…"
+    failed: "搜索失败，请重试。"
+    results: "搜索结果"
+    # $1 = 搜索关键词
+    noResults: "没有找到包含「$1」的消息"
+    # $1 = 该对话里其余匹配的消息数
+    moreMatches:
+      1: "还有 1 处匹配"
+      n: "还有 $1 处匹配"
+    # $1 = 最多显示的对话数
+    limited: "仅显示最近 $1 个匹配的对话"
+    userMessage: "你的消息"
+    assistantMessage: "AI 回复"
   toggleTheme: "切换主题"
   settings: "设置"
   back: "返回"
@@ -563,6 +580,8 @@ settings:
       mergeHint: "只新增与更新，不会删除本地数据"
       replace: "替换"
       replaceHint: "先清空所选分类，再按备份原样还原"
+      # 选中会话记录时显示（issue #101）
+      sessionsStopHint: "恢复会停止相关对话正在进行的回复，并暂停其排队消息。"
       catSessions: "会话记录"
       catSettings: "普通设置"
       catSkillsPrompts: "技能与提示词"
@@ -856,6 +875,9 @@ chat:
     droppedDivider: "此前上下文摘要失败，已丢弃"
     # 压缩 LLM 调用进行中的底部状态条
     status: "正在压缩上下文…"
+  restoreWait:
+    # 发送 / 重试 / 编辑在等备份恢复完成时，代替思考占位显示（issue #101）
+    status: "正在等待备份恢复完成…"
   session:
     loading: "加载会话中…"
     modelError: "模型返回错误"
@@ -1179,6 +1201,10 @@ errors:
     invalid: "页面匹配规则格式错误。"
     duplicate: "该规则已存在。"
   modelUnavailable: "所选模型已不可用，请重新选择。"
+  # 恢复前有对话或在途的对话写入没能及时结束，恢复在写入任何数据之前取消（issue #101）
+  restoreStopTimeout: "有对话没能及时停下，恢复已取消，未做任何更改，请稍后再试。"
+  # 恢复长时间没有动静（页面关闭或卡住），已放开对话写入，之后的步骤一律拒绝（issue #101）
+  restoreExpired: "恢复已超时，请重新发起。"
   # 手动压缩上下文失败（issue #85）
   compactionUnavailable: "无法压缩上下文：所用模型没有可用的凭证，请检查提供商设置。"
   compactionFailed: "上下文压缩失败，对话保持不变，请稍后重试。"

@@ -24,6 +24,23 @@ common:
     older: "Older"
     pinned: "Pinned"
     archived: "Archived"
+  # Keyword search across chats in the history panel (issue #101)
+  historySearch:
+    placeholder: "Search chats…"
+    clear: "Clear search"
+    searching: "Searching…"
+    failed: "Search failed. Try again."
+    results: "Search results"
+    # $1 = search keywords
+    noResults: "No messages contain \"$1\""
+    # $1 = number of further matching messages in this chat
+    moreMatches:
+      1: "1 more match"
+      n: "$1 more matches"
+    # $1 = maximum number of chats shown
+    limited: "Showing the $1 most recent matching chats"
+    userMessage: "Your message"
+    assistantMessage: "AI reply"
   toggleTheme: "Toggle theme"
   settings: "Settings"
   back: "Back"
@@ -568,6 +585,8 @@ settings:
       mergeHint: "Add and update only; never deletes local data"
       replace: "Replace"
       replaceHint: "Wipe the selected categories first, then restore exactly as in the backup"
+      # Shown when chat history is selected for restore (issue #101)
+      sessionsStopHint: "Restoring stops any reply in progress in the affected chats and pauses their queued messages."
       catSessions: "Chat sessions"
       catSettings: "General settings"
       catSkillsPrompts: "Skills & prompts"
@@ -865,6 +884,9 @@ chat:
     droppedDivider: "Earlier context dropped (could not be summarized)"
     # Bottom status bar shown while the compaction LLM call is in flight.
     status: "Compacting context…"
+  restoreWait:
+    # Shown in place of the thinking indicator while a send / retry / edit waits for a backup restore to finish (issue #101)
+    status: "Waiting for the backup restore to finish…"
   session:
     loading: "Loading session…"
     modelError: "Model returned an error"
@@ -1193,6 +1215,10 @@ errors:
     invalid: "Not a valid match pattern."
     duplicate: "This pattern is already in the list."
   modelUnavailable: "The selected model is no longer available. Pick another one."
+  # Chats or pending chat changes could not finish in time before restoring, so the restore was cancelled before writing anything (issue #101)
+  restoreStopTimeout: "Some chats did not stop in time. The restore was cancelled and nothing was changed. Try again in a moment."
+  # A restore went quiet for too long (its page closed or stalled), so the chats were unlocked and its late steps are refused (issue #101)
+  restoreExpired: "The restore timed out. Please start it again."
   # Manual context compaction failed (issue #85)
   compactionUnavailable: "Could not compact the context: the model has no usable credentials. Check your provider settings."
   compactionFailed: "Could not compact the context. The conversation is unchanged. Try again later."

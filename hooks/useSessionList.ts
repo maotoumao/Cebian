@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { sessionListChannel } from '@/lib/agent/session-list-channel';
 import type { SessionPlacement } from '@/lib/persistence/db';
+import { latestSessionRestore } from '@/lib/persistence/session-restore';
 import type { SessionMeta, SessionWriteOp } from '@/lib/ipc/protocol';
 import { t } from '@/lib/i18n';
 
@@ -101,6 +102,10 @@ export function useSessionList(active: boolean): SessionListApi {
     const unsubscribeRenamed = sessionListChannel.subscribeRenamed((id, title) => {
       setSessions((prev) => applyTitle(prev, id, title));
     });
+    // 备份恢复写回了会话（可能是别的窗口 / 设置页发起的）：本地列表整个过期了，重拉。
+    const unwatchRestore = latestSessionRestore.watch(() => {
+      sessionListChannel.refresh();
+    });
     // 后台拉列表失败：立刻收掉 loading，不让面板干转到超时。
     const unsubscribeError = sessionListChannel.subscribeError((message) => {
       console.warn('[history] session list error:', message);
@@ -116,6 +121,7 @@ export function useSessionList(active: boolean): SessionListApi {
       unsubscribePlacement();
       unsubscribeRenamed();
       unsubscribeError();
+      unwatchRestore();
       setLoading(false);
     };
   }, [active]);

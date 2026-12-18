@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Paperclip } from 'lucide-react';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -13,6 +13,7 @@ import {
   ThinkingBlock,
   CompactionDivider,
   CompactionPlaceholder,
+  RestoreWaitPlaceholder,
   PermissionRequestBlock,
 } from '@/components/chat/Message';
 import { ToolCard } from '@/components/chat/ToolCard';
@@ -33,6 +34,7 @@ import { isCompactionSummary } from '@/lib/agent/compaction-summary';
 import { isPermissionRequest } from '@/lib/agent/tool-permissions';
 import { useBackgroundAgent } from '@/hooks/useBackgroundAgent';
 import { useStickToBottom } from '@/hooks/useStickToBottom';
+import { useMessageFocus, type MessageFocus } from '@/hooks/useMessageFocus';
 import { useFileDropZone, type FileDrop } from '@/hooks/useFileDropZone';
 import { useStorageItem } from '@/hooks/useStorageItem';
 import { lastSelectedModel, lastSelectedThinkingLevel as thinkingLevelStorage, providerCredentials, customProviders, builtinExtraModels, type FollowUpDelivery, type ModelIdentity, type ThinkingLevel } from '@/lib/persistence/storage';
@@ -56,6 +58,11 @@ function isCancelledToolResult(tr: ToolResultMessage): boolean {
   return typeof details === 'object' && details !== null && Boolean(details.cancelled);
 }
 
+/** 聊天路由的导航 state。`focus`：从历史搜索结果打开时要定位的消息（issue #101）。 */
+export interface ChatLocationState {
+  focus?: MessageFocus;
+}
+
 /** 「总结当前页」（#95）在没有可用模型时弹的提示：固定 id，发出去后据此收起。 */
 const QUICK_PROMPT_MODEL_TOAST = 'quick-prompt-need-model';
 
@@ -65,6 +72,7 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
   const { sessionId: routeSessionId } = useParams<{ sessionId?: string }>();
   const isNewChat = !routeSessionId || routeSessionId === 'new';
   const navigate = useNavigate();
+  const location = useLocation();
 
   // 本窗口 / 本对话「当前选中的模型 / 思考档」本地草稿。发送 / 重试时随消息带出作
   // turn；新对话从全局种子 seed、已有会话从会话行（onSessionLoaded）seed。不直连全局
@@ -187,7 +195,7 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
     }, [navigate]),
   });
 
-  const { messages, branchInfo, isAgentRunning, isCompacting, sessionId: activeSessionId, sessionTitle, lastError, contextUsage, queue, queuePaused } = state;
+  const { messages, branchInfo, isAgentRunning, isCompacting, waitingForRestore, sessionId: activeSessionId, sessionTitle, lastError, contextUsage, queue, queuePaused } = state;
 
   // Mirror activeSessionId into a ref so the subscribe-effect can read the
   // latest value WITHOUT re-running when activeSessionId changes. Putting
@@ -241,6 +249,17 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
   useEffect(() => {
     scrollToBottom({ force: true });
   }, [activeSessionId, isNewChat, scrollToBottom]);
+
+  // 从历史搜索结果打开（issue #101）：消息到齐后把命中的那条滚出来并高亮。必须声明在上面
+  // 「强制回底部」之后——同一次提交里 effect 按声明顺序执行，定位要在回底之后。
+  useMessageFocus({
+    focus: (location.state as ChatLocationState | null)?.focus,
+    focusKey: location.key,
+    ready: !isNewChat && routeSessionId === activeSessionId && messages.length > 0,
+    sessionId: activeSessionId,
+    scrollToElement,
+    getViewport,
+  });
 
   // Force-pin when the user sends a new message — sending is an explicit
   // intent to see the latest output.
@@ -354,7 +373,8 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
 
   const lastMsg = messages.length > 0 ? messages[messages.length - 1] : null;
   // 压缩期间隐藏思考占位符，改由专门的压缩状态条提示，避免两个动效重叠。
-  const showWaitingPlaceholder = effectiveRunning && !isCompacting && lastMsg && lastMsg.role === 'user';
+  // 等备份恢复时同理，改由等待提示占位（issue #101）。
+  const showWaitingPlaceholder = effectiveRunning && !isCompacting && !waitingForRestore && lastMsg && lastMsg.role === 'user';
 
   // History of user-typed prompts in this session, oldest first; consumed by
   // ChatInput's ↑/↓ navigation. Strips the <user-request> wrapper added by
@@ -415,6 +435,7 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
                 <UserMessageBubble
                   key={`user-${entryId ?? idx}`}
                   msg={msg}
+                  entryId={entryId}
                   turnAnchor
                   sessionId={activeSessionId}
                   onEdit={canEdit && entryId ? (text) => handleEdit(entryId, text) : undefined}
@@ -549,6 +570,7 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
               return (
                 <AgentMessage
                   key={`asst-${msg.entryId ?? idx}`}
+                  entryId={msg.entryId}
                   isStreaming={isStreaming}
                   showHeader={showHeader}
                   meta={meta}
@@ -693,7 +715,7 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
                   .join('');
                 if (text) {
                   return (
-                    <UserMessageBubble key={`tr-${idx}`}>
+                    <UserMessageBubble key={`tr-${idx}`} entryId={msg.entryId}>
                       {text}
                     </UserMessageBubble>
                   );
@@ -712,6 +734,9 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
 
           {/* Compaction in-progress placeholder: normal Cebian Agent shell + grey italic status */}
           {isCompacting && <CompactionPlaceholder />}
+
+          {/* Waiting for a backup restore: the turn has not started yet, Stop cancels it */}
+          {waitingForRestore && <RestoreWaitPlaceholder />}
 
           {/* Error display */}
           {lastError && !isAgentRunning && (

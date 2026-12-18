@@ -34,6 +34,13 @@ import { planSessionWrites } from '@/lib/backup/sources/sessions';
 import type { RestoreStrategy } from '@/lib/backup/types';
 import type { ApplySessionsResult } from '@/lib/backup/sources/sessions';
 
+/** `applyAll()` 的结果。 */
+interface AppliedSessions {
+  result: ApplySessionsResult;
+  /** 被写入的会话；`result.cleared` 时其余会话都已被清空。 */
+  rewritten: ReadonlySet<string>;
+}
+
 /** `open()` 的结果：IPC 兼容的 record 视图 + 树句柄 + 投影对齐的 entryId 表。 */
 interface LoadedSession {
   /** meta 行 + 当前 main 分支投影出的 `messages`（`session_loaded` 兼容形状）。 */
@@ -227,16 +234,15 @@ class SessionStore {
    * `planSessionWrites`；执行在 `applySessionsTransactional` 的单个 rw 事务里
    * （含 mutation 日志重建——树化后恢复必须双写，见 db.ts）。
    *
-   * 已知限制（沿袭）：不强制运行中的 agent 暂停。恢复是用户主动发起的破坏性
-   * 操作，由 UI 层提示恢复期间不要同时对话；恢复后活 agent 若再写入，其旧树句柄
-   * 的写要么撞 seq 主键显式失败，要么落成超出重建日志的孤儿行（下次 open 时被
-   * 坏尾截断清理）——两种结局都不会静默覆盖恢复结果。
+   * 只经 `sessionManager.beginRestore` 的租约调用：它先停下相关会话、在会话写入的独占内提交，提交后
+   * 再拆掉被改写会话的活 agent（issue #101）。所以这里逐出被改写会话的树缓存时，持有
+   * 旧句柄的 agent 都已空闲、不会再写；没被改写的会话（合并时备份里没有、或本地更新而
+   * 跳过）缓存保留，它们的活 agent 照常使用。
+   * @returns `result` 回给页面；`rewritten` 是盘上被写入的会话（替换模式下其余会话已被清空）。
    */
-  async applyAll(
-    records: SessionBackupRecord[],
-    strategy: RestoreStrategy,
-  ): Promise<ApplySessionsResult> {
+  async applyAll(records: SessionBackupRecord[], strategy: RestoreStrategy): Promise<AppliedSessions> {
     let result: ApplySessionsResult = { written: 0, skipped: 0, cleared: false };
+    let rewritten: ReadonlySet<string> = new Set();
     await applySessionsTransactional((existing) => {
       const plan = planSessionWrites(existing, records, strategy);
       result = {
@@ -244,11 +250,13 @@ class SessionStore {
         skipped: plan.skipped.length,
         cleared: plan.clearAll,
       };
+      rewritten = new Set(plan.toPut.map((r) => r.id));
       return { clearAll: plan.clearAll, toPut: plan.toPut };
     });
-    // 盘上日志已被事务重写：清空 repo 缓存，下次 open 重放新日志
-    this.repo.evictAll();
-    return result;
+    // 盘上日志已被事务重写：逐出对应的 repo 缓存，下次 open 重放新日志
+    if (result.cleared) this.repo.evictAll();
+    else for (const id of rewritten) this.repo.evict(id);
+    return { result, rewritten };
   }
 }
 
@@ -256,4 +264,4 @@ class SessionStore {
 
 export const sessionStore = new SessionStore();
 export { appendSessionMessage };
-export type { LoadedSession };
+export type { AppliedSessions, LoadedSession };

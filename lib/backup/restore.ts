@@ -5,7 +5,7 @@
 
 import { unpackArchive, readManifest, type BackupBundle } from './archive';
 import { restoreStorage, type StorageRestoreResult } from './sources/storage';
-import { restoreSessions, type ApplySessionsResult } from './sources/sessions';
+import { prepareSessionsRestore, restoreSessions, type ApplySessionsResult } from './sources/sessions';
 import { restoreVfs, type VfsRestoreResult } from './sources/vfs';
 import {
   PAYLOAD_FILES,
@@ -100,6 +100,99 @@ function assertCompatible(manifest: BackupManifest): void {
   }
 }
 
+/** 读出并校验备份里的全部会话记录（不写库）。会话拆成 payload/sessions/{id}.json 多个
+ *  文件；文件名 id 必须是合法 UUID 且与内容 record.id 一致，挡住畸形 id 写进 Dexie。 */
+function readSessionRecords(bundle: BackupBundle): SessionBackupRecord[] {
+  const records: SessionBackupRecord[] = [];
+  for (const key of Object.keys(bundle.files)) {
+    const fileId = sessionIdFromFileKey(key);
+    if (fileId === null) continue;
+    // 线格式可能带可选的 mutations 日志（分支），原样透传给 restoreSessions；
+    // 深校验在 background 写库层
+    const rec = parseJsonBytes<SessionBackupRecord>(bundle.files[key], key);
+    if (rec.id !== fileId) {
+      throw new RestoreError('corruptBackup', `Session file ${key} id mismatch`);
+    }
+    // 关键字段校验放在 page 侧、写库之前：畸形记录归为 corruptBackup 并本地化展示，
+    // 不必等到 background IPC 拒绝时才抛出未翻译的技术错误（background 仍保留同一守卫
+    // 作纵深防御）。
+    if (!isValidSessionLike(rec)) {
+      throw new RestoreError('corruptBackup', `Session file ${key} has invalid fields`);
+    }
+    records.push(rec);
+  }
+  // manifest 声明的会话数与实际文件数不符（截断 / 损坏）→ 报错，避免替换模式下
+  // 清空本地后只还原出部分会话。
+  const declared = bundle.manifest.categories.sessions.count;
+  if (declared !== undefined && records.length !== declared) {
+    throw new RestoreError(
+      'corruptBackup',
+      `Backup declares ${declared} sessions but contains ${records.length}`,
+    );
+  }
+  return records;
+}
+
+/** 一个要恢复的 VFS 分类：manifest 里的声明、恢复预览用的分类摘要文件数，以及据此算出、
+ *  本次实际处理的根。 */
+interface VfsRestoreGroup {
+  declared: VfsRootGroup | undefined;
+  /** `manifest.categories.<分类>.fileCount`（恢复预览展示的数字）；没有该摘要的分类为 undefined。 */
+  summaryFileCount: unknown;
+  roots: string[];
+}
+
+/**
+ * 核对归档里的 VFS 文件是否完整（在撤权与任何写入之前调用）：
+ * - vfs-index 记录过的、落在要恢复的根下的文件，归档里都必须有；
+ * - manifest 里该分类的两处文件数（`vfs.<分类>.fileCount` 与预览用的
+ *   `categories.<分类>.fileCount`）：缺省的跳过，存在的必须是非负安全整数，都存在时必须一致；
+ * - 归档里落在该分类**全部声明根**下的文件数必须等于声明的文件数。按全部声明根统计而不是
+ *   只按本版本认识的根：将来的版本给分类新增根时，本版本不会因为少数了那个根而误报损坏。
+ * 不一致说明归档被截断或损坏 → `corruptBackup`。否则 replace 会先清空根、再只写回残缺的
+ * 一部分，造成数据丢失。
+ */
+function assertVfsPayloadComplete(
+  files: Record<string, Uint8Array>,
+  index: Record<string, number>,
+  groups: VfsRestoreGroup[],
+): void {
+  const vfsKeys = Object.keys(files).filter(isVfsKey);
+  const corrupt = (why: string): never => {
+    throw new RestoreError('corruptBackup', why);
+  };
+  for (const { declared, summaryFileCount, roots } of groups) {
+    if (roots.length === 0) continue;
+    const under = (key: string) => isVfsKey(key) && isUnderAnyRoot(vfsKeyToPath(key), roots);
+    const missing = Object.keys(index).filter((key) => under(key) && !Object.prototype.hasOwnProperty.call(files, key));
+    if (missing.length > 0) {
+      corrupt(`Backup index lists ${missing.length} file(s) missing from the archive, e.g. ${missing[0]}`);
+    }
+
+    // 计数字段缺省 → 不核对该处；存在就必须是非负安全整数，否则视为损坏（不能把 "1" / -1 /
+    // null 之类当成缺省放过去，否则 replace 会清空本地根）。
+    const counts: number[] = [];
+    for (const [label, n] of [['vfs', declared?.fileCount], ['categories', summaryFileCount]] as const) {
+      if (n === undefined) continue;
+      if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) {
+        corrupt(`Backup manifest has an invalid ${label} file count: ${JSON.stringify(n)}`);
+      }
+      counts.push(n as number);
+    }
+    if (counts.length === 0) continue;
+    if (counts.some((n) => n !== counts[0])) {
+      corrupt(`Backup manifest declares conflicting file counts (${counts.join(' vs ')}) under ${roots.join(', ')}`);
+    }
+    const countRoots = declaredRoots(declared);
+    const present = vfsKeys.filter((key) => isUnderAnyRoot(vfsKeyToPath(key), countRoots)).length;
+    if (present !== counts[0]) {
+      corrupt(`Backup declares ${counts[0]} files under ${countRoots.join(', ')} but contains ${present}`);
+    }
+  }
+}
+
+const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
 /**
  * 只读取并校验 manifest，供恢复前预览（不解密、不需要口令）。
  */
@@ -132,66 +225,90 @@ export async function restoreBackup(
   );
   const result: RestoreResult = {};
 
-  // ─ storage ─
-  if (cats.has('settings') || cats.has('credentials')) {
-    // settings 包含则 config.json 必在（collect 总会写）；缺失视为损坏。credentials
-    // 可能为空而合法缺省，故用可选解析。
-    const config = cats.has('settings')
-      ? parseJsonBytes<Record<string, unknown>>(requirePayload(bundle, PAYLOAD_FILES.config), PAYLOAD_FILES.config)
-      : undefined;
-    result.storage = await restoreStorage(
-      {
-        config,
-        credentials: parseJson(bundle, PAYLOAD_FILES.credentials),
-      },
-      { strategy: plan.strategy, settings: cats.has('settings'), credentials: cats.has('credentials') },
-    );
-  }
+  // ─ 先解析、校验所有 payload（不写任何东西）─
+  // 损坏的备份在这一步就被拒绝：既不动本地数据，也不撤销任何技能授权。
+  // settings 包含则 config.json 必在（collect 总会写）；缺失视为损坏。credentials
+  // 可能为空而合法缺省，故用可选解析。
+  const restoreStorageData = cats.has('settings') || cats.has('credentials');
+  const config = cats.has('settings')
+    ? parseJsonBytes<Record<string, unknown>>(requirePayload(bundle, PAYLOAD_FILES.config), PAYLOAD_FILES.config)
+    : undefined;
+  const credentials = restoreStorageData
+    ? parseJson<Record<string, unknown>>(bundle, PAYLOAD_FILES.credentials)
+    : undefined;
+  const sessionRecords = cats.has('sessions') ? readSessionRecords(bundle) : undefined;
 
-  // ─ sessions ─
-  if (cats.has('sessions')) {
-    // 会话拆成 payload/sessions/{id}.json 多个文件；逐个解析聚合成数组。文件名 id
-    // 必须是合法 UUID 且与内容 record.id 一致，挡住畸形 id 写进 Dexie。
-    const records: SessionBackupRecord[] = [];
-    for (const key of Object.keys(bundle.files)) {
-      const fileId = sessionIdFromFileKey(key);
-      if (fileId === null) continue;
-      // 线格式可能带可选的 mutations 日志（分支），原样透传给 restoreSessions；
-      // 深校验在 background 写库层
-      const rec = parseJsonBytes<SessionBackupRecord>(bundle.files[key], key);
-      if (rec.id !== fileId) {
-        throw new RestoreError('corruptBackup', `Session file ${key} id mismatch`);
-      }
-      // 关键字段校验放在 page 侧、写库之前：畸形记录归为 corruptBackup 并本地化展示，
-      // 不必等到 background IPC 拒绝时才抛出未翻译的技术错误（background 仍保留同一守卫
-      // 作纵深防御）。
-      if (!isValidSessionLike(rec)) {
-        throw new RestoreError('corruptBackup', `Session file ${key} has invalid fields`);
-      }
-      records.push(rec);
+  // VFS 要恢复的根：每个分类只处理「manifest 声明过 ∩ 本地白名单」的根，旧备份没声明的
+  // 新根（技能持久数据目录）在 replace 下也不会被清空。
+  const vfsDeclared = bundle.manifest.vfs;
+  const vfsGroups: VfsRestoreGroup[] = [];
+  const addGroup = (declared: VfsRootGroup | undefined, summaryFileCount: unknown, allowed: string[]) =>
+    vfsGroups.push({ declared, summaryFileCount, roots: restorableRoots(declared, allowed) });
+  if (cats.has('skillsPrompts')) addGroup(vfsDeclared?.skillsPrompts, summaries.skillsPrompts.fileCount, SKILLS_PROMPTS_ROOTS);
+  if (cats.has('memories')) addGroup(vfsDeclared?.memories, summaries.memories.fileCount, MEMORIES_ROOTS);
+  if (cats.has('sessions') && summaries.sessions.workspaces) addGroup(vfsDeclared?.workspaces, undefined, [WORKSPACES_ROOT]);
+  const roots = vfsGroups.flatMap((g) => g.roots);
+  const vfsIndex = roots.length > 0 ? (parseJson<Record<string, number>>(bundle, PAYLOAD_FILES.vfsIndex) ?? {}) : {};
+  // 归档里缺了文件就不能恢复：replace 会先清空这些根，缺的文件就此丢失。
+  assertVfsPayloadComplete(bundle.files, vfsIndex, vfsGroups);
+
+  // 技能目录 / 技能数据会被备份内容替换或覆盖 → 撤销相关技能的「始终允许」授权，防止备份
+  // 里的同名技能继承本地旧授权，或本地技能沿用授权读到带入的数据。撤权由后台执行，失败
+  // 即中止恢复：放在任何写入之前，后台不可达时本地数据原样不动。
+  const replacedSkills = skillsReplacedByRestore(Object.keys(bundle.files), roots, plan.strategy);
+
+  // 会话：在写入任何东西（撤权、设置、凭据……）之前，先让 background 停下相关会话并拿到会话
+  // 写入的独占（issue #101）。停不下来就在这里失败，本地什么都还没动。独占持有到全部数据源
+  // （含工作区文件）写完：期间发出的消息与附件不会被随后的工作区写入清掉。每个数据源写入之前
+  // 确认独占还在（background 重启或端口异常断开就停下，不再写后面的数据源）。合并一个空的会话集
+  // 什么都不会改，不进入独占、也不发提交。
+  const restoreSessionsData = !!sessionRecords && !(plan.strategy === 'merge' && sessionRecords.length === 0);
+  const sessionsLease = restoreSessionsData ? await prepareSessionsRestore(sessionRecords!, plan.strategy) : undefined;
+  try {
+    try {
+      await revokeSkillGrants(replacedSkills);
+    } catch (err) {
+      throw new RestoreError('grantRevokeFailed', errorMessage(err));
     }
-    // manifest 声明的会话数与实际文件数不符（截断 / 损坏）→ 报错，避免替换模式下
-    // 清空本地后只还原出部分会话。
-    const declared = summaries.sessions.count;
-    if (declared !== undefined && records.length !== declared) {
-      throw new RestoreError(
-        'corruptBackup',
-        `Backup declares ${declared} sessions but contains ${records.length}`,
+
+    // ─ storage ─
+    if (restoreStorageData) {
+      sessionsLease?.assertActive();
+      result.storage = await restoreStorage(
+        { config, credentials },
+        { strategy: plan.strategy, settings: cats.has('settings'), credentials: cats.has('credentials') },
       );
     }
-    result.sessions = await restoreSessions(records, plan.strategy);
-  }
 
-  // ─ vfs ─
-  const roots: string[] = [];
-  if (cats.has('skillsPrompts')) roots.push(...SKILLS_PROMPTS_ROOTS);
-  if (cats.has('memories')) roots.push(...MEMORIES_ROOTS);
-  if (cats.has('sessions') && summaries.sessions.workspaces) {
-    roots.push(WORKSPACES_ROOT);
-  }
-  if (roots.length > 0) {
-    const index = parseJson<Record<string, number>>(bundle, PAYLOAD_FILES.vfsIndex) ?? {};
-    result.vfs = await restoreVfs(bundle.files, index, roots, plan.strategy);
+    // ─ sessions ─
+    if (sessionRecords) {
+      sessionsLease?.assertActive();
+      result.sessions = sessionsLease
+        ? await restoreSessions(sessionRecords, plan.strategy, sessionsLease.nonce)
+        : { written: 0, skipped: 0, cleared: false };
+    }
+
+    // ─ vfs ─
+    if (roots.length > 0) {
+      result.vfs = await restoreVfs(bundle.files, vfsIndex, roots, plan.strategy, sessionsLease?.assertActive).catch(async (err: unknown) => {
+        // 写入中途失败（部分文件已被改写）也要再撤一次权；撤权失败只记日志，报原始写入错误。
+        await revokeSkillGrants(replacedSkills).catch((revokeErr: unknown) =>
+          console.warn('[backup] failed to revoke skill grants after a failed restore:', revokeErr),
+        );
+        throw err;
+      });
+      // 写文件期间旧技能仍可能被运行、被点「始终允许」：写完再撤一次，删掉这段时间落盘的
+      // 授权，并让这段时间弹出、尚未回答的授权卡片因撤权计数变化而不再持久化。数据已经写入，
+      // 这一步失败单独报出，不当作「恢复失败」。
+      try {
+        await revokeSkillGrants(replacedSkills);
+      } catch (err) {
+        throw new RestoreError('grantCleanupFailed', errorMessage(err), replacedSkills, result);
+      }
+    }
+  } finally {
+    // 成功或失败都结束这次恢复，放开会话写入
+    sessionsLease?.finish();
   }
 
   return result;

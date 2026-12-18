@@ -24,7 +24,7 @@ import { uuidv7 } from '@earendil-works/pi-ai';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Entry } from '@/lib/shims/pi-harness/session/types';
 import { sanitizeAgentMessages } from '@/lib/agent/message-helpers';
-import { entriesToMessages, messageToEntryBody } from '@/lib/agent/session-projection';
+import { messageToEntryBody, projectEntries } from '@/lib/agent/session-projection';
 import { SessionState, type SessionMutation } from '@/lib/shims/pi-harness/session/state';
 
 /** 消息可能来自脏历史，timestamp 缺失 / 非法时退回给定的兜底值（通常取行的 updatedAt）。 */
@@ -64,9 +64,13 @@ function messagesToMutations(messages: AgentMessage[], fallbackTimestamp: number
  * 的坏尾语义一致）。备份采集用 `messages` 导出 v1 兼容形态、用 `validPrefix`
  * 随包携带完整日志——绝不导出带坏尾的原始日志（恢复侧的严格校验会整体拒绝，
  * 导致本可保留的分支全部丢失）。
+ *
+ * `entryIds` 与 `messages` 逐项对齐（即 projectEntries 的对齐表）：历史搜索据此把
+ * 命中的消息定位回聊天区里带 `data-entry-id` 的节点。
  */
 function projectMutationLog(mutations: readonly SessionMutation[]): {
   messages: AgentMessage[];
+  entryIds: string[];
   validPrefix: SessionMutation[];
 } {
   const state = new SessionState();
@@ -80,11 +84,11 @@ function projectMutationLog(mutations: readonly SessionMutation[]): {
     validPrefix.push(mutation);
   }
   const leafId = state.requireLane('main');
-  const messages =
+  const { messages, entryIds } =
     leafId === null
-      ? []
-      : entriesToMessages(state.findEntriesOnBranch({ start: leafId, order: 'oldestFirst' }));
-  return { messages, validPrefix };
+      ? { messages: [], entryIds: [] }
+      : projectEntries(state.findEntriesOnBranch({ start: leafId, order: 'oldestFirst' }));
+  return { messages, entryIds, validPrefix };
 }
 
 /** 只要投影消息的便捷形态。 */

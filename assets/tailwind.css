@@ -221,3 +221,10 @@
 .animate-mic-pulse {
   animation: mic-pulse-ring 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
 }
+
+/* 从历史搜索结果跳进会话后，对命中词的高亮（hooks/useMessageFocus.ts，CSS Custom Highlight API）。
+   颜色与网页原文引用的页内高亮（#109）一致。 */
+::highlight(cebian-search) {
+  background-color: #fde047;
+  color: #111827;
+}

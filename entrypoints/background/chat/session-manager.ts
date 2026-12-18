@@ -21,7 +21,8 @@ import { composeUserMessage, composeSystemPrompt } from '../agent/prompt-compose
 import { discardRecordingHars, saveRecordingHars } from './recording-har';
 import type { SlashPrompt } from '@/lib/ai-config/slash-prompt';
 import { resolveProviderApiKey } from '../providers/credentials';
-import type { SessionRecord } from '@/lib/persistence/db';
+import type { SessionBackupRecord, SessionRecord } from '@/lib/persistence/db';
+import type { RestoreStrategy } from '@/lib/backup/types';
 import {
   measureContextUsage,
   planCompaction,
@@ -36,7 +37,8 @@ import {
   createDroppedHistoryMessage,
   type CompactionSummaryMessage,
 } from '@/lib/agent/compaction-summary';
-import { appendSessionMessage, sessionStore } from './session-store';
+import { appendSessionMessage, sessionStore, type AppliedSessions } from './session-store';
+import { sessionWriteGate } from './session-write-gate';
 import type { SessionTreeMeta } from '@/lib/persistence/session-tree';
 import {
   buildBranchInfo,
@@ -240,6 +242,28 @@ interface AgentSession {
   treeChain: Promise<void>;
 }
 
+/** 一次在等备份恢复的发送 / 重试 / 编辑（见 `SessionManager.enterTurnWrite`）。 */
+interface RestoreWait {
+  /** 等待中被停止。 */
+  cancelled: boolean;
+  /** 这一轮已派发出去或已作罢（离开共享计数 / 被停止）时完成：后发的排队消息据此排在它后面。 */
+  started: Promise<void>;
+  markStarted(): void;
+}
+
+/** 备份恢复的会话写入独占（见 `SessionManager.beginRestore`）。 */
+interface SessionRestoreLease {
+  /** 在独占内把会话写回：一个事务提交，再拆掉被改写会话的活 agent。 */
+  commit(records: SessionBackupRecord[], strategy: RestoreStrategy): Promise<AppliedSessions>;
+  /** 离开独占，幂等。 */
+  release(): void;
+}
+
+/** 恢复备份前等相关会话停下的上限；超时放弃这次恢复（issue #101）。 */
+const RESTORE_STOP_TIMEOUT_MS = 10_000;
+/** 等会话停下时复查状态的间隔。 */
+const RESTORE_POLL_MS = 25;
+
 // ─── Session Manager ───
 
 class SessionManager {
@@ -257,6 +281,11 @@ class SessionManager {
    * `prompt()` 收尾时清掉自己那一枚。
    */
   private pendingStarts = new Map<string, object>();
+  /**
+   * 正在等备份恢复结束的发送 / 重试 / 编辑（issue #101），按会话。这时会话还没有在跑的一轮，
+   * 页面却已显示运行态与停止键：`cancel` 命中这里就把它们标记为取消，门放行后不再派发。
+   */
+  private restoreWaits = new Map<string, Set<RestoreWait>>();
   /** True iff we're currently holding a SW keep-alive token. Tracked so
    *  acquire/release stay balanced even across error paths. */
   private keepAliveHeld = false;
@@ -397,6 +426,11 @@ class SessionManager {
    * 拽走在途轮的上下文）。
    */
   async switchBranch(sessionId: string, targetEntryId: string): Promise<void> {
+    // 会话写入的共享计数（issue #101）：备份恢复进行中就等它结束
+    return sessionWriteGate.withShared(() => this.moveToBranch(sessionId, targetEntryId));
+  }
+
+  private async moveToBranch(sessionId: string, targetEntryId: string): Promise<void> {
     const agentSession = await this.getOrCreateAgent(sessionId);
     if (agentSession.phase !== 'idle') {
       console.debug('[session-manager] switch_branch: phase not idle, ignored', sessionId, agentSession.phase);
@@ -688,7 +722,11 @@ class SessionManager {
       if (!title || controller.signal.aborted) return;
       // 生成期间用户可能已改名：条件写——事务内仍是默认标题才替换（手动改名走另一条写路径，
       // 事务外的「读比写」不原子）。
-      if (!(await sessionStore.renameIfTitle(sessionId, expected, title))) return;
+      // 写入走共享计数：恢复进行中就等它结束；恢复停下会话时会中止标题生成，醒来后复查
+      const renamed = await sessionWriteGate.withShared(async () =>
+        !controller.signal.aborted && sessionStore.renameIfTitle(sessionId, expected, title),
+      );
+      if (!renamed) return;
       broadcastAll({ type: 'session_renamed', sessionId, title });
     } catch (err) {
       if (!controller.signal.aborted) console.warn('[auto-title] generation failed:', err);
@@ -1047,11 +1085,50 @@ class SessionManager {
     slashPrompt?: SlashPrompt,
     delivery?: FollowUpDelivery,
   ): Promise<boolean> {
+    // 普通发送还在等备份恢复时又发来排队 / 插话（页面已显示运行态）：同步记下前面那几条，等它们
+    // 派发出去（或作罢）再往下走，保证先发的先到——放行时各自醒来的先后不可靠（issue #101）
+    const ahead = delivery ? [...(this.restoreWaits.get(sessionId) ?? [])] : [];
+    if (ahead.length > 0) await Promise.all(ahead.map((wait) => wait.started));
+    // 会话写入的共享计数（issue #101）：备份恢复进行中就等它结束，下面按会话的最新状态处理。
+    // 只包住派发前的准备，派发出去时（startPrompt）就离开，正在跑的回复不占计数。普通发送的
+    // 等待可被停止取消；排队 / 插话不进运行态，没有停止键，照常等待后入队
+    let leaveWrite: () => void;
+    let waited = false;
+    if (delivery) {
+      leaveWrite = await sessionWriteGate.enterShared();
+    } else {
+      const entered = await this.enterTurnWrite(sessionId);
+      if (!entered) return false;
+      ({ leave: leaveWrite, waited } = entered);
+    }
+    const prompt: QueuedPrompt = { id: crypto.randomUUID(), text, attachments, slashPrompt, turn: turn ?? {} };
+    if (ahead.some((wait) => wait.cancelled)) {
+      // 读库可能抛错：用 finally 释放共享计数，否则计数泄漏会让之后的恢复一直超时
+      try {
+        // 新对话的首条在等待中被停止：会话从没建出来，页面已退回「新对话」、丢掉了临时 id，
+        // 没有地方能显示或处理暂停的队列。这条随首条一起作罢，不留孤儿队列
+        if (!this.sessions.has(sessionId) && !(await sessionStore.loadMeta(sessionId))) {
+          if (this.queues.delete(sessionId)) this.broadcastQueue(sessionId);
+          return false;
+        }
+        // 前面那条在等待中被停止：停止语义是排队消息暂停保留（#96），这条也进队列并暂停
+        const queue = this.queueFor(sessionId);
+        queue.enqueue(prompt);
+        queue.paused = true;
+        this.broadcastQueue(sessionId);
+        return true;
+      } finally {
+        leaveWrite();
+      }
+    }
     // 不带 delivery 却撞上一轮正在准备（典型：自动出队刚取走最后一条，页面看着空闲）：
     // 普通发送此刻必然与它撞车，改为排队。
     if ((delivery && this.isBusy(sessionId)) || (!delivery && this.pendingStarts.has(sessionId))) {
-      const prompt: QueuedPrompt = { id: crypto.randomUUID(), text, attachments, slashPrompt, turn: turn ?? {} };
-      await this.acceptFollowUp(sessionId, prompt, delivery ?? 'queue');
+      try {
+        await this.acceptFollowUp(sessionId, prompt, delivery ?? 'queue');
+      } finally {
+        leaveWrite();
+      }
       return true;
     }
 
@@ -1059,9 +1136,14 @@ class SessionManager {
     // 记下令牌，让运行中发来的消息和出队派发都把这段窗口当忙。
     const token = {};
     this.pendingStarts.set(sessionId, token);
+    let failed = false;
     try {
-      return await this.startPrompt(sessionId, text, attachments, turn, slashPrompt);
+      return await this.startPrompt(sessionId, text, attachments, leaveWrite, turn, slashPrompt);
+    } catch (err) {
+      failed = true;
+      throw err;
     } finally {
+      leaveWrite();
       // 令牌还在 = 这次没跑起来（被取消、上下文到顶、撞上进行中的一轮、抛错）。会话就此
       // 空闲的话，队列里的消息没有收尾会来发，暂停交给用户处理。
       if (this.pendingStarts.get(sessionId) === token) {
@@ -1072,6 +1154,9 @@ class SessionManager {
           this.broadcastQueue(sessionId);
         }
       }
+      // 等过恢复的这一轮没跑起来就报错了：错误只回给发起的窗口，旁观的窗口也因等待提示进了
+      // 运行态，给所有观看者发一次复位
+      if (failed && waited) void this.broadcastIdleReset(sessionId);
     }
   }
 
@@ -1080,6 +1165,8 @@ class SessionManager {
     sessionId: string,
     text: string,
     attachments: Attachment[],
+    /** 派发出去时离开会话写入的共享计数（见 prompt） */
+    leaveWrite: () => void,
     turn?: TurnSettings,
     slashPrompt?: SlashPrompt,
   ): Promise<boolean> {
@@ -1299,7 +1386,10 @@ class SessionManager {
         // 进行中的一轮还没结束（过期的 IPC）时下面的 prompt 会同步抛错，消息不进转录。判断与
         // 调用之间不能有 await，否则那一轮可能恰好结束，这条消息就带着已删掉的 HAR 发出去
         handedOff = !agentSession.agent.state.isStreaming;
-        await agentSession.agent.prompt(enriched, images.length > 0 ? images : undefined);
+        const run = agentSession.agent.prompt(enriched, images.length > 0 ? images : undefined);
+        // 已派发：这一轮由恢复的「停止并等待」处理，不再占会话写入的共享计数
+        leaveWrite();
+        await run;
       }
     } finally {
       if (!handedOff) await discardRecordingHars(sessionId, writtenHars);
@@ -1441,6 +1531,9 @@ class SessionManager {
     // agent_end 的监听器跑完、pi 收掉这一轮之后才能 prompt
     await agentSession.agent.waitForIdle();
     if (this.sessions.get(sessionId) !== agentSession || agentSession.stopping || this.isBusy(sessionId)) return;
+    // 备份恢复待进入或进行中不出队（恢复结束时 resumeQueues 补跑）：取出的消息若卡在写入门
+    // 外等恢复，替换掉的会话会被它按原 id 重建。从这里到 prompt 进入共享计数之间没有 await
+    if (sessionWriteGate.closed) return;
     const queue = this.queues.get(sessionId);
     if (!queue || queue.paused) return;
     const next = queue.takeNext();
@@ -1517,6 +1610,9 @@ class SessionManager {
    * - 一轮在准备 / 压缩 / 收尾中 → 留在队列，等它收尾时出队。
    */
   async sendQueuedNow(sessionId: string, id: string): Promise<void> {
+    // 备份恢复进行中先等它结束再取消息（理由同 drainQueue）。醒来后同步复查，从这里到下面
+    // 插话 / 派发进入共享计数之间没有 await
+    while (sessionWriteGate.closed) await sessionWriteGate.whenOpen();
     const queue = this.queues.get(sessionId);
     if (!queue) return;
     const live = this.sessions.get(sessionId);
@@ -1527,7 +1623,7 @@ class SessionManager {
       if (!prompt) return;
       let steered = false;
       try {
-        steered = await this.steerPrompt(live, prompt);
+        steered = await sessionWriteGate.withShared(() => this.steerPrompt(live, prompt));
       } finally {
         if (!steered) {
           this.queueFor(sessionId).restore(prompt);
@@ -1679,6 +1775,12 @@ class SessionManager {
    *   此时报错会把正在运行的另一轮在界面上误标成已停止。
    */
   async compact(sessionId: string): Promise<void> {
+    // 会话写入的共享计数（issue #101）：备份恢复进行中就等它结束。整个压缩都在计数内——
+    // 恢复的「停止」会中止摘要，计数随即释放
+    return sessionWriteGate.withShared(() => this.compactNow(sessionId));
+  }
+
+  private async compactNow(sessionId: string): Promise<void> {
     // 会话行不存在（另一窗口已删除，这是过期的点击）：别为它建一个占位 agent——之后同 id 的
     // prompt 会复用它而跳过建行。判据同 prompt()。
     if (!this.sessions.has(sessionId) && !(await sessionStore.load(sessionId))) return;
@@ -2193,7 +2295,20 @@ class SessionManager {
    * 时才换并落库；不带（或相同）时保持活 agent 当前的会话选择不动。
    */
   async retry(sessionId: string, turn?: TurnSettings, entryId?: string): Promise<void> {
-    return this.rewindAndResume(sessionId, turn, entryId ? { entryId } : null);
+    // 会话写入的共享计数（issue #101），续跑开始时提前离开（见 rewindAndResume）。等恢复时
+    // 被停止就不再重试
+    const entered = await this.enterTurnWrite(sessionId);
+    if (!entered) return;
+    const { leave: leaveWrite, waited } = entered;
+    try {
+      await this.rewindAndResume(sessionId, turn, entryId ? { entryId } : null, leaveWrite);
+    } catch (err) {
+      // 同 prompt：等过恢复后失败，给所有观看者发一次复位
+      if (waited) void this.broadcastIdleReset(sessionId);
+      throw err;
+    } finally {
+      leaveWrite();
+    }
   }
 
   /**
@@ -2209,7 +2324,18 @@ class SessionManager {
     text: string,
     turn?: TurnSettings,
   ): Promise<void> {
-    return this.rewindAndResume(sessionId, turn, { entryId, text });
+    const entered = await this.enterTurnWrite(sessionId);
+    if (!entered) return;
+    const { leave: leaveWrite, waited } = entered;
+    try {
+      await this.rewindAndResume(sessionId, turn, { entryId, text }, leaveWrite);
+    } catch (err) {
+      // 同 prompt：等过恢复后失败，给所有观看者发一次复位
+      if (waited) void this.broadcastIdleReset(sessionId);
+      throw err;
+    } finally {
+      leaveWrite();
+    }
   }
 
   /** retry / editMessage 共用的回卷 + 续跑实现。`target` 三态：
@@ -2220,6 +2346,8 @@ class SessionManager {
     sessionId: string,
     turn: TurnSettings | undefined,
     target: { entryId: string; text?: string } | null,
+    /** 续跑开始时离开会话写入的共享计数：正在跑的回复不占计数 */
+    leaveWrite: () => void,
   ): Promise<void> {
     // Cold-load if needed. If multiple retry() calls land concurrently for
     // a session not yet in the map, they all await the same in-flight
@@ -2415,7 +2543,9 @@ class SessionManager {
       // Resume the agent loop against the truncated transcript (last message
       // is user). Fires `agent_start` which flips phase to 'running';
       // subsequent `agent_end` flips it back to 'idle'.
-      await agentSession.agent.continue();
+      const run = agentSession.agent.continue();
+      leaveWrite();
+      await run;
     } catch (err) {
       // In-place refresh never tears down the agent, so the `AgentSession` entry
       // stays consistent — there is no half-built zombie to evict (contrast
@@ -2585,8 +2715,13 @@ class SessionManager {
    * mutation log — never an interleaved half-written snapshot.
    */
   async cancel(sessionId: string): Promise<void> {
+    const cancelledWait = this.cancelRestoreWaits(sessionId);
     const agentSession = this.sessions.get(sessionId);
-    if (!agentSession) return;
+    if (!agentSession) {
+      // 只有在等恢复的那一轮：没有 agent 会发 agent_end，自己广播一份当前转录让页面复位
+      if (cancelledWait) await this.broadcastStoredTranscript(sessionId);
+      return;
+    }
 
     // 停止只停这一轮：队列保留但暂停，没被消费的插话退回成排队项（issue #96）。
     const queue = this.queues.get(sessionId);
@@ -2755,10 +2890,240 @@ class SessionManager {
     };
   }
 
+  /**
+   * 发送 / 重试 / 编辑进入会话写入的共享计数（issue #101）。门开着时同步进入（同
+   * `sessionWriteGate.enterShared`）；有备份恢复时登记一个可取消的等待并广播 `restore_wait`，
+   * 页面据此显示「正在等待备份恢复完成」。等待中被 `cancel` 取消就返回 null，调用方直接收场：
+   * 这一轮从没开始，复位广播已由 `cancel` 发出。`waited`：这次确实等过恢复。
+   */
+  private async enterTurnWrite(sessionId: string): Promise<{ leave: () => void; waited: boolean } | null> {
+    if (!sessionWriteGate.closed) return { leave: await sessionWriteGate.enterShared(), waited: false };
+    let markStarted!: () => void;
+    const wait: RestoreWait = {
+      cancelled: false,
+      started: new Promise<void>((resolve) => { markStarted = resolve; }),
+      markStarted: () => markStarted(),
+    };
+    let waits = this.restoreWaits.get(sessionId);
+    if (!waits) {
+      waits = new Set();
+      this.restoreWaits.set(sessionId, waits);
+      broadcastToViewers(sessionId, { type: 'restore_wait', sessionId, waiting: true });
+    }
+    waits.add(wait);
+    let leave: () => void;
+    try {
+      leave = await sessionWriteGate.enterShared();
+    } finally {
+      waits.delete(wait);
+      if (waits.size === 0 && this.restoreWaits.get(sessionId) === waits) {
+        this.restoreWaits.delete(sessionId);
+        broadcastToViewers(sessionId, { type: 'restore_wait', sessionId, waiting: false });
+      }
+    }
+    if (wait.cancelled) {
+      leave();
+      wait.markStarted();
+      return null;
+    }
+    return {
+      leave: () => {
+        leave();
+        wait.markStarted();
+      },
+      waited: true,
+    };
+  }
+
+  /** 会话是否有在等备份恢复的发送 / 重试 / 编辑（订阅时据此补发 `restore_wait`）。 */
+  isWaitingForRestore(sessionId: string): boolean {
+    return this.restoreWaits.has(sessionId);
+  }
+
+  /** 取消会话在等备份恢复的发送 / 重试 / 编辑；返回是否有被取消的。 */
+  private cancelRestoreWaits(sessionId: string): boolean {
+    const waits = this.restoreWaits.get(sessionId);
+    if (!waits) return false;
+    for (const wait of waits) wait.cancelled = true;
+    this.restoreWaits.delete(sessionId);
+    broadcastToViewers(sessionId, { type: 'restore_wait', sessionId, waiting: false });
+    return true;
+  }
+
+  /** 会话没有在跑的一轮时，给所有观看者广播一次当前转录（`agent_end`），清掉运行态与等待提示。
+   *  正在跑就不发：那一轮自己的 `agent_end` 会收尾。 */
+  private async broadcastIdleReset(sessionId: string): Promise<void> {
+    if (this.isBusy(sessionId)) return;
+    const live = this.sessions.get(sessionId);
+    if (!live) {
+      await this.broadcastStoredTranscript(sessionId).catch((err) =>
+        console.warn(`[session-manager] failed to reset viewers of ${sessionId}:`, err),
+      );
+      return;
+    }
+    broadcastToViewers(sessionId, {
+      type: 'agent_end',
+      sessionId,
+      messages: this.annotate(live, [...live.agent.state.messages]),
+    });
+  }
+
+  /** 没有活 agent 时按库里的转录广播一次 `agent_end`，让页面去掉乐观消息、退出运行态。
+   *  库里还没有这个会话（新对话的第一条）就是空转录。 */
+  private async broadcastStoredTranscript(sessionId: string): Promise<void> {
+    const loaded = await sessionStore.open(sessionId).catch(() => undefined);
+    broadcastToViewers(sessionId, {
+      type: 'agent_end',
+      sessionId,
+      messages: loaded
+        ? loaded.record.messages.map((m, i) => {
+            const entryId = loaded.entryIds[i];
+            return entryId !== undefined ? { ...m, entryId } : m;
+          })
+        : [],
+      ...(loaded ? { branchInfo: loaded.branchInfo } : {}),
+    });
+  }
+
+  /**
+   * 进入备份恢复（issue #101）。恢复流程在写入任何东西（撤销授权、设置、凭据、会话……）之前
+   * 调用，拿到会话写入门的独占：
+   * 1. 登记独占：之后的会话写入（发送 / 重试 / 编辑 / 压缩 / 切分支 / 删除 / 改名……）都等恢复
+   *    结束再继续，排队消息不出队；多个恢复串行；
+   * 2. 停下范围内的会话（合并 = 备份里有的会话，替换 = null 即全部），排队消息暂停保留（没被
+   *    消费的插话退回排队）；等它们落定、在途的共享写入归零、全部树写落定。
+   *
+   * 第 2 步共用 RESTORE_STOP_TIMEOUT_MS 期限。超时就离开独占并抛错，调用方据此放弃整次恢复、
+   * 什么都不写；已经停下的回复与暂停的排队消息保持原样。
+   *
+   * 停止会把「已中止」标记落进旧树、刷新 updatedAt，合并时原本该被备份覆盖的会话可能因此
+   * 变成本地更新而跳过。接受这个语义：不在事务外预先算改写集合——那份结果在等待期间就会
+   * 过期，决策只能留在 `applyAll` 的事务内。
+   *
+   * 返回的租约：`commit` 在独占内提交会话；`release` 离开独占（幂等），调用方负责在整个恢复
+   * （含工作区文件）结束时调用。
+   *
+   * 已知限制：等在途共享写入归零不分会话，合并时范围外会话的长操作（轮首 / 手动压缩、大工作区的
+   * 批量删除）也可能让这次恢复超时，提示「未做任何更改」后可重试。
+   */
+  async beginRestore(scope: ReadonlySet<string> | null): Promise<SessionRestoreLease> {
+    const leave = await sessionWriteGate.enterExclusive();
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      leave();
+      this.resumeQueues();
+    };
+    try {
+      await this.stopForRestore(scope, Date.now() + RESTORE_STOP_TIMEOUT_MS);
+    } catch (err) {
+      release();
+      throw err;
+    }
+    return {
+      commit: async (records, strategy) => {
+        if (released) throw new Error('session restore lease has been released');
+        const applied = await sessionStore.applyAll(records, strategy);
+        this.releaseRestored(applied);
+        return applied;
+      },
+      release,
+    };
+  }
+
+  /**
+   * 恢复提交前停下范围内的会话（null = 全部），等它们与在途的共享写入落定，再等全部树写
+   * 落定；超过 `deadline` 抛错。
+   *
+   * 停止（`cancel`）对准备 / 压缩中的会话只发 abort 就返回、对还没建好 agent 的会话直接返回，
+   * 所以不能只等它的 promise，而是按状态等：没有在建的 agent、没有启动中的 prompt、活 agent
+   * 回到空闲且不在停止收尾中，且写入门的共享计数归零。会话在等待期间又进入新阶段（准备刚
+   * 做完就派发）就再停一次。
+   */
+  private async stopForRestore(scope: ReadonlySet<string> | null, deadline: number): Promise<void> {
+    const inScope = (sessionId: string) => scope === null || scope.has(sessionId);
+    for (const [sessionId, queue] of [...this.queues]) {
+      if (!inScope(sessionId)) continue;
+      const live = this.sessions.get(sessionId);
+      if (live) this.settleSteering(live, queue);
+      queue.paused = true;
+      this.broadcastQueue(sessionId);
+    }
+    const timeout = () => new Error(t('errors.restoreStopTimeout'));
+    // 已对哪个 agent 的哪个阶段发过停止
+    const stopSent = new WeakMap<AgentSession, AgentPhase>();
+    for (;;) {
+      const unsettled = [...new Set([...this.sessions.keys(), ...this.creating.keys(), ...this.pendingStarts.keys()])]
+        .filter((sessionId) => inScope(sessionId) && !this.isSettledForRestore(sessionId));
+      if (unsettled.length === 0 && sessionWriteGate.sharedCount === 0) break;
+      if (Date.now() >= deadline) throw timeout();
+      for (const sessionId of unsettled) {
+        const live = this.sessions.get(sessionId);
+        // 空闲但 pi 还在收尾（agent_end 窗口）的不用停，等它结束
+        if (!live || live.stopping || live.phase === 'idle' || stopSent.get(live) === live.phase) continue;
+        stopSent.set(live, live.phase);
+        void this.cancel(sessionId).catch((err) => {
+          console.warn(`[session-manager] failed to stop ${sessionId} before restore:`, err);
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, RESTORE_POLL_MS));
+    }
+    for (const [sessionId, live] of this.sessions) {
+      // 迟到的自动标题会盖掉恢复进来的标题
+      if (inScope(sessionId)) live.titleController?.abort();
+    }
+    // 树写挂起也算超时：不能让恢复无限期占着独占
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.flushAll(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(timeout()), Math.max(0, deadline - Date.now()));
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private isSettledForRestore(sessionId: string): boolean {
+    if (this.creating.has(sessionId) || this.pendingStarts.has(sessionId)) return false;
+    const live = this.sessions.get(sessionId);
+    return !live || (!live.stopping && live.phase === 'idle' && !live.agent.state.isStreaming);
+  }
+
+  /** 恢复提交后：拆掉被改写会话的活 agent（树缓存已由 applyAll 逐出）；替换清掉的会话丢弃其队列。 */
+  private releaseRestored({ result, rewritten }: AppliedSessions): void {
+    for (const sessionId of [...this.sessions.keys()]) {
+      if (result.cleared || rewritten.has(sessionId)) this.teardownAgent(sessionId);
+    }
+    if (!result.cleared) return;
+    for (const sessionId of [...this.queues.keys()]) {
+      if (rewritten.has(sessionId)) continue;
+      // 会话已不在：暂停的排队消息随它丢弃，否则继续发送会按原 id 重建一个空会话
+      this.queues.delete(sessionId);
+      this.broadcastQueue(sessionId);
+    }
+  }
+
+  /** 恢复结束：恢复期间被挡住的出队补跑一次（没被停下的会话，如合并时备份里没有的）。 */
+  private resumeQueues(): void {
+    for (const [sessionId, queue] of this.queues) {
+      const live = this.sessions.get(sessionId);
+      if (live && !queue.paused && !queue.isEmpty && !this.isBusy(sessionId)) void this.drainQueue(live);
+    }
+  }
+
   /** Destroy an `AgentSession` entirely */
   destroySession(sessionId: string): void {
     // 会话被删除：队列一并丢弃（插话写下的 HAR 随工作目录删掉，不用单独清）
     this.queues.delete(sessionId);
+    this.teardownAgent(sessionId);
+  }
+
+  /** 拆掉会话的活 agent（中止在途尾巴、退订、出表）；队列不动。 */
+  private teardownAgent(sessionId: string): void {
     const agentSession = this.sessions.get(sessionId);
     if (agentSession) {
       // Abort in-flight async tails so they can't resurrect a just-deleted
@@ -2782,3 +3147,4 @@ class SessionManager {
 }
 
 export const sessionManager = new SessionManager();
+export type { SessionRestoreLease };

@@ -425,9 +425,41 @@ describe('projectMutationLog / sanitizeMutationLog', () => {
       // seq 跳号的坏尾
       { kind: 'entry', lane: 'main', entry: messageEntry('bad', 99, 'b2', '坏') },
     ];
-    const { messages, validPrefix } = projectMutationLog(log);
+    const { messages, entryIds, validPrefix } = projectMutationLog(log);
     expect(validPrefix).toHaveLength(4);
     expect(messages.map((m) => (m as { content: string }).content)).toEqual(['共同前缀', '新分支']);
+    // entryIds 与 messages 逐项对齐，只含 main 分支（旧分支 b1、坏尾 bad 都不在）
+    expect(entryIds).toEqual(['root', 'b2']);
+  });
+
+  it('entryIds 跳过不成消息的 entry（权限决策折叠、model_change），与 messages 保持对齐', () => {
+    const log: SessionMutation[] = [
+      { kind: 'entry', lane: 'main', entry: messageEntry('u1', 1, null, '问题') },
+      {
+        kind: 'entry',
+        lane: 'main',
+        entry: { type: 'model_change', id: 'mc', seq: 2, parentId: 'u1', timestamp: 2, provider: 'p', modelId: 'm' },
+      },
+      {
+        kind: 'entry',
+        lane: 'main',
+        entry: { type: 'custom', id: 'pr', seq: 3, parentId: 'mc', timestamp: 3, customType: 'permissionRequest', data: { toolCallId: 't1', title: 'x', permissions: [] } },
+      },
+      {
+        kind: 'entry',
+        lane: 'main',
+        entry: { type: 'custom', id: 'pd', seq: 4, parentId: 'pr', timestamp: 4, customType: 'permissionDecision', data: { toolCallId: 't1', decision: 'once' } },
+      },
+      { kind: 'entry', lane: 'main', entry: messageEntry('a1', 5, 'pd', '回答') },
+    ];
+    const { messages, entryIds } = projectMutationLog(log);
+    expect(entryIds).toEqual(['u1', 'pr', 'a1']);
+    expect(messages).toHaveLength(entryIds.length);
+    expect(messages.map((m) => m.role)).toEqual(['user', 'permissionRequest', 'user']);
+  });
+
+  it('空日志：messages / entryIds 都为空', () => {
+    expect(projectMutationLog([])).toEqual({ messages: [], entryIds: [], validPrefix: [] });
   });
 
   it('sanitizeMutationLog：脏 message 文本被治愈，干净日志原引用返回', () => {

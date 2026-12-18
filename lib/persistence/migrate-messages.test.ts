@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import Dexie from 'dexie';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { SessionState, type SessionMutation } from '@/lib/shims/pi-harness/session/state';
-import { entriesToMessages } from '@/lib/agent/session-projection';
+import { projectEntries } from '@/lib/agent/session-projection';
 import { sanitizeAgentMessages } from '@/lib/agent/message-helpers';
 import { messagesToMutations } from '@/lib/persistence/migrate-messages';
 import { migrateSessionsToTree, type SessionRecord } from '@/lib/persistence/db';
@@ -80,7 +80,7 @@ describe('messagesToMutations', () => {
     const messages = richHistory();
     const mutations = messagesToMutations(messages, T + 100);
     const entries = replayMainBranch(mutations);
-    expect(entriesToMessages(entries)).toEqual(sanitizeAgentMessages(messages));
+    expect(projectEntries(entries).messages).toEqual(sanitizeAgentMessages(messages));
   });
 
   it('结构正确：单链 parentId、连续 seq、末尾 lane 指针、entry 类型映射', () => {
@@ -151,7 +151,7 @@ describe('messagesToMutations', () => {
     const legacyView = sanitized.slice(lastSummaryIdx);
     // 新管线：defaultContextEntryTransform 语义 = [最后一条 compaction entry, ...其后]
     const compactionIdx = entries.findLastIndex((e) => e.type === 'compaction');
-    const treeView = entriesToMessages([entries[compactionIdx], ...entries.slice(compactionIdx + 1)]);
+    const treeView = projectEntries([entries[compactionIdx], ...entries.slice(compactionIdx + 1)]).messages;
     expect(treeView).toEqual(legacyView);
   });
 
@@ -174,7 +174,7 @@ describe('messagesToMutations', () => {
       retained,
     );
     // 投影回来 retainedTail 重新挂上（transformContext 依赖它重建 LLM 视图）
-    expect(entriesToMessages(entries)).toEqual(messages);
+    expect(projectEntries(entries).messages).toEqual(messages);
   });
 
   it('dropped 标记经树往返不丢：否则冷加载后会被当成正常摘要发给模型', () => {
@@ -193,7 +193,7 @@ describe('messagesToMutations', () => {
     } as unknown as AgentMessage;
     const messages = [...retained, droppedMsg];
     const entries = replayMainBranch(messagesToMutations(messages, T));
-    expect(entriesToMessages(entries)).toEqual(messages);
+    expect(projectEntries(entries).messages).toEqual(messages);
   });
 
   it('普通摘要不会凭空多出 dropped 字段', () => {
@@ -205,7 +205,7 @@ describe('messagesToMutations', () => {
       retainedTail: [],
     } as unknown as AgentMessage;
     const entries = replayMainBranch(messagesToMutations([summaryMsg], T));
-    const [projected] = entriesToMessages(entries) as unknown as Array<Record<string, unknown>>;
+    const [projected] = projectEntries(entries).messages as unknown as Array<Record<string, unknown>>;
     expect('dropped' in projected).toBe(false);
   });
 
@@ -275,7 +275,7 @@ describe('migrateSessionsToTree (Dexie upgrade)', () => {
     expect(row.treeMigrationFailed).toBeUndefined();
     // 迁出的日志可被 SessionState 重放且投影一致
     const entries = replayMainBranch(rows.map((r) => r.mutation));
-    expect(entriesToMessages(entries)).toEqual(sanitizeAgentMessages(richHistory()));
+    expect(projectEntries(entries).messages).toEqual(sanitizeAgentMessages(richHistory()));
     v2.close();
     await v2.delete();
   });

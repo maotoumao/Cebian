@@ -1,7 +1,7 @@
 /**
  * 会话树 ↔ 线性消息的双向映射。
  *
- * 投影方向（`projectEntries` / `entriesToMessages`）：把一条分支上的 entry 序列
+ * 投影方向（`projectEntries`）：把一条分支上的 entry 序列
  * 还原成 `AgentMessage[]`，供 agent 水合（`agent.state.messages`）、IPC 广播与 UI
  * 渲染共用——三者看到同一个数组。LLM 边界的过滤 / 折叠仍由 convertToLlm /
  * transformContext 负责，本投影不做 LLM 裁剪。
@@ -142,11 +142,6 @@ function projectEntries(entries: readonly Entry[]): ProjectedBranch {
   return { messages, entryIds };
 }
 
-/** 只要消息数组的便捷形态（测试 / 不需要 entry 对齐的消费者）。 */
-function entriesToMessages(entries: readonly Entry[]): AgentMessage[] {
-  return projectEntries(entries).messages;
-}
-
 /** 一个分支点的信息（挂在当前分支的 entry 上）：该 entry 在其兄弟中的位置与
  *  全部兄弟 id（seq 序）。UI 据此渲染「‹ 2/3 ›」切换器并发起 switch_branch。 */
 interface BranchEntryInfo {
@@ -202,5 +197,5 @@ function buildBranchInfo(
 
 // ─── Public API ───
 
-export { buildBranchInfo, entriesToMessages, messageToEntryBody, projectEntries };
+export { buildBranchInfo, messageToEntryBody, projectEntries };
 export type { BranchEntryInfo, EntryBody, ProjectedBranch };

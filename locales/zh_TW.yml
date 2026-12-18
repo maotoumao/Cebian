@@ -22,6 +22,23 @@ common:
     older: "更早"
     pinned: "置頂"
     archived: "已封存"
+  # 歷史面板的跨對話關鍵字搜尋（issue #101）
+  historySearch:
+    placeholder: "搜尋對話內容…"
+    clear: "清除搜尋"
+    searching: "搜尋中…"
+    failed: "搜尋失敗，請再試一次。"
+    results: "搜尋結果"
+    # $1 = 搜尋關鍵字
+    noResults: "找不到包含「$1」的訊息"
+    # $1 = 該對話中其餘相符的訊息數
+    moreMatches:
+      1: "還有 1 處相符"
+      n: "還有 $1 處相符"
+    # $1 = 最多顯示的對話數
+    limited: "僅顯示最近 $1 個相符的對話"
+    userMessage: "你的訊息"
+    assistantMessage: "AI 回覆"
   toggleTheme: "切換主題"
   settings: "設定"
   back: "返回"
@@ -563,6 +580,8 @@ settings:
       mergeHint: "只新增與更新，不會刪除本機資料"
       replace: "取代"
       replaceHint: "先清空所選分類，再按備份原樣還原"
+      # 選取對話紀錄時顯示（issue #101）
+      sessionsStopHint: "復原會停止相關對話正在進行的回覆，並暫停其排隊訊息。"
       catSessions: "對話紀錄"
       catSettings: "一般設定"
       catSkillsPrompts: "技能與提示詞"
@@ -856,6 +875,9 @@ chat:
     droppedDivider: "先前上下文摘要失敗，已丟棄"
     # 壓縮 LLM 調用進行中的底部狀態條
     status: "正在壓縮上下文…"
+  restoreWait:
+    # 傳送 / 重試 / 編輯在等備份復原完成時，取代思考佔位顯示（issue #101）
+    status: "正在等待備份復原完成…"
   session:
     loading: "載入工作階段…"
     modelError: "模型回傳錯誤"
@@ -1178,6 +1200,10 @@ errors:
     invalid: "頁面比對規則格式錯誤。"
     duplicate: "該規則已存在。"
   modelUnavailable: "所選模型已無法使用，請重新選擇。"
+  # 復原前有對話或進行中的對話寫入沒能及時結束，復原在寫入任何資料之前取消（issue #101）
+  restoreStopTimeout: "有對話沒能及時停下，復原已取消，未做任何變更，請稍後再試。"
+  # 復原長時間沒有動靜（頁面關閉或卡住），已放開對話寫入，之後的步驟一律拒絕（issue #101）
+  restoreExpired: "復原已逾時，請重新發起。"
   # 手動壓縮上下文失敗（issue #85）
   compactionUnavailable: "無法壓縮上下文：所用模型沒有可用的憑證，請檢查供應商設定。"
   compactionFailed: "上下文壓縮失敗，對話維持不變，請稍後再試。"

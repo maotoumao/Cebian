@@ -17,6 +17,7 @@ import {
 } from '@/lib/ipc/protocol';
 import { buildTextPrefix, type Attachment } from '@/lib/agent/attachments';
 import type { FollowUpDelivery } from '@/lib/persistence/storage';
+import { latestSessionRestore } from '@/lib/persistence/session-restore';
 import { buildSlashPromptBlock, type SlashPrompt } from '@/lib/ai-config/slash-prompt';
 import { wrapUserRequest } from '@/lib/agent/prompt-envelope';
 import { applyStreamOps } from '@/lib/agent/stream-replica';
@@ -41,6 +42,9 @@ export interface AgentPortState {
   /** 后台正在执行发送前的上下文压缩时为 true。用于驱动一个与普通思考态不同的
    *  「压缩中」指示。 */
   isCompacting: boolean;
+  /** 这一轮还没开始，在等备份恢复结束（issue #101，后台 `restore_wait`）。期间显示等待提示，
+   *  停止键可取消它。 */
+  waitingForRestore: boolean;
   sessionId: string | null;
   sessionTitle: string;
   connected: boolean;
@@ -99,6 +103,7 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
     branchInfo: {},
     isAgentRunning: false,
     isCompacting: false,
+    waitingForRestore: false,
     sessionId: null,
     sessionTitle: '',
     connected: false,
@@ -117,6 +122,9 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
 
   const portRef = useRef<chrome.runtime.Port | null>(null);
   const sessionIdRef = useRef<string | null>(null);
+  /** 新对话首条消息临时生成、后台还没确认建好（没收到 `session_created`）的会话 id。这一轮没跑
+   *  起来就结束（等备份恢复时被停止、建会话前报错）时，据此退回「新对话」初始状态。 */
+  const pendingNewSessionRef = useRef<string | null>(null);
   // 分叉在途标记（issue #60）：分叉要复制树路径与整个工作区、不是瞬时的，而按钮没有
   // 乐观隐藏，双击会建出两个副本。回包（成功 / 失败）或端口断开时清掉。
   const forkPendingRef = useRef(false);
@@ -163,6 +171,15 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
       if (unmounted) return;
       const isCurrentSession = (sessionId: string | null | undefined) =>
         sessionId != null && sessionId === sessionIdRef.current;
+      // 新对话的首条没建出会话就结束了：丢掉临时 id，否则之后的发送（按「新对话」= null 校验）
+      // 全部被挡
+      const dropUncreatedSession = (sessionId: string) => {
+        if (pendingNewSessionRef.current !== sessionId) return;
+        pendingNewSessionRef.current = null;
+        if (sessionIdRef.current === sessionId) sessionIdRef.current = null;
+        // state 里也可能已经是它（如恢复后的重订阅写进去的）：输入框按它校验，一并清掉
+        setState(prev => (prev.sessionId === sessionId ? { ...prev, sessionId: null } : prev));
+      };
       switch (msg.type) {
         case 'connected': {
           retryCount = 0;
@@ -211,7 +228,9 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
             messages: msg.messages,
             // 分支信息只在结构可能变化的帧携带；缺省帧保持现值，避免切换器闪没
             branchInfo: msg.branchInfo ?? prev.branchInfo,
-            isAgentRunning: msg.isRunning,
+            // 订阅快照带着等待备份恢复的状态（issue #101）：以它为准覆盖本地；其余帧维持现值
+            ...(msg.waitingForRestore !== undefined ? { waitingForRestore: msg.waitingForRestore } : {}),
+            isAgentRunning: msg.isRunning || (msg.waitingForRestore ?? prev.waitingForRestore),
             isCompacting: msg.isCompacting ?? false,
           }));
           // 模型字段同样仅首次订阅携带（mid-stream rebuild 省略），用以回填 turn 草稿。
@@ -222,7 +241,16 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
 
         case 'agent_start':
           if (!isCurrentSession(msg.sessionId)) break;
-          setState(prev => ({ ...prev, isAgentRunning: true, isCompacting: false }));
+          setState(prev => ({ ...prev, isAgentRunning: true, isCompacting: false, waitingForRestore: false }));
+          break;
+
+        case 'restore_wait':
+          if (!isCurrentSession(msg.sessionId)) break;
+          // 开始等待：运行态（停止键）跟着打开，重订阅的快照会把它清掉。结束时只撤提示，运行态
+          // 交给随后的 agent_start / agent_end
+          setState(prev => msg.waiting
+            ? { ...prev, waitingForRestore: true, isAgentRunning: true }
+            : { ...prev, waitingForRestore: false });
           break;
 
         case 'context_usage':
@@ -254,12 +282,14 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
 
         case 'agent_end':
           if (!isCurrentSession(msg.sessionId)) break;
+          dropUncreatedSession(msg.sessionId);
           setState(prev => ({
             ...prev,
             messages: msg.messages,
             branchInfo: msg.branchInfo ?? prev.branchInfo,
             isAgentRunning: false,
             isCompacting: false,
+            waitingForRestore: false,
           }));
           setPendingTools(new Map());
           setPendingPermissions(new Map());
@@ -285,6 +315,7 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
 
         case 'session_created':
           if (!isCurrentSession(msg.sessionId)) break;
+          if (pendingNewSessionRef.current === msg.sessionId) pendingNewSessionRef.current = null;
           setPendingTools(new Map());
           setPendingPermissions(new Map());
           setState(prev => ({
@@ -321,9 +352,13 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
                 : msg.session!.title,
               messages: msg.session!.messages,
               branchInfo: msg.session!.branchInfo ?? {},
-              isAgentRunning: false,
+              // 冷加载 = 没有在跑的一轮；仍在等备份恢复的那一轮照样显示运行态与等待提示（issue #101）
+              isAgentRunning: !!msg.waitingForRestore,
+              waitingForRestore: !!msg.waitingForRestore,
               isCompacting: false,
             }));
+          } else {
+            setState(prev => ({ ...prev, waitingForRestore: !!msg.waitingForRestore }));
           }
           callbacksRef.current.onSessionLoaded?.(msg.session);
           break;
@@ -368,7 +403,8 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
             toast.error(msg.error);
             break;
           }
-          setState(prev => ({ ...prev, isAgentRunning: false, isCompacting: false, lastError: msg.error }));
+          if (msg.sessionId) dropUncreatedSession(msg.sessionId);
+          setState(prev => ({ ...prev, isAgentRunning: false, isCompacting: false, waitingForRestore: false, lastError: msg.error }));
           break;
 
         case 'queue_updated':
@@ -485,6 +521,8 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
           instanceId: myInstanceId,
         } satisfies ClientMessage);
         if (sessionToRestore) {
+          // 断线期间等待恢复的状态可能已变：先清掉，以订阅快照为准（issue #101）
+          setState(prev => ({ ...prev, waitingForRestore: false }));
           port.postMessage({ type: 'subscribe', sessionId: sessionToRestore } satisfies ClientMessage);
         }
         // 会话列表通道：交出端口后 HistoryPanel 才能拉列表 / 删除，不必自己开端口。
@@ -570,6 +608,7 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
     // 真正投递成功后再写入新 sessionId，避免重连等待期间订阅一个尚未创建的会话。
     if (!existingSessionId) {
       sessionIdRef.current = sessionId;
+      pendingNewSessionRef.current = sessionId;
     }
 
     // 排队 / 插话：消息进后台队列，以 queue_updated 显示在输入框上方；真正进转录时才出现在
@@ -809,6 +848,8 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
       setPendingPermissions(new Map());
     }
     sessionIdRef.current = sessionId;
+    // 同一个会话的重订阅（如恢复后重拉）不动：首条可能还在等恢复
+    if (isSessionChange) pendingNewSessionRef.current = null;
     renamedSinceSubscribeRef.current = null;
     setState(prev => isSessionChange
       ? {
@@ -817,6 +858,7 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
           branchInfo: {},
           isAgentRunning: false,
           isCompacting: false,
+          waitingForRestore: false,
           sessionTitle: '',
           lastError: null,
           // 不清的话切过去的一瞬间会显示上一个会话的占用，等后台补帧才纠正。
@@ -828,13 +870,28 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
     postMessage({ type: 'subscribe', sessionId });
   }, [postMessage]);
 
+  // 备份恢复改写了当前会话（任何窗口、含设置页发起的）：后台提交前已停下它的回复，提交后拆掉
+  // 它的 agent、逐出树缓存，这里重新订阅拉一份新快照，免得继续显示恢复前的内容、历史搜索定位
+  // 找不到新 entry（issue #101）。只在当前会话受影响时才重订阅：重订阅会把输入框上方还没发出的
+  // 模型 / 思考档选择重置成会话行上的值，没被改写的会话不该受这个影响。
+  useEffect(() => latestSessionRestore.watch((notice) => {
+    const sessionId = sessionIdRef.current;
+    if (!sessionId || !notice) return;
+    // 新对话的首条还没建出会话（可能正等这次恢复）：库里没有可拉的快照，重订阅只会把临时 id
+    // 当成已有会话写进状态
+    if (pendingNewSessionRef.current === sessionId) return;
+    if (notice.sessionIds === null || notice.sessionIds.includes(sessionId)) subscribe(sessionId);
+  }), [subscribe]);
+
   const unsubscribe = useCallback(() => {
     sessionIdRef.current = null;
+    pendingNewSessionRef.current = null;
     setState({
       messages: [],
       branchInfo: {},
       isAgentRunning: false,
       isCompacting: false,
+      waitingForRestore: false,
       sessionId: null,
       sessionTitle: '',
       connected: true,

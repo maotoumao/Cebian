@@ -6,6 +6,7 @@
 // viewers）。handler 层没有这个问题 —— session-manager 不 import 本文件。
 
 import { sessionManager } from './session-manager';
+import { sessionWriteGate } from './session-write-gate';
 import { sessionStore, type LoadedSession } from './session-store';
 import type { SessionSnapshot } from '@/lib/ipc/protocol';
 import { setViewing, stopViewing, hasViewer } from './viewers';
@@ -127,6 +128,8 @@ const chatClientHandlers: ClientHandlerMap = {
           pendingTools: fresh.pendingTools,
           pendingPermissions: fresh.pendingPermissions,
           ...(branchInfo !== undefined ? { branchInfo } : {}),
+          // 快照里没有在等备份恢复的那一轮：带上等待状态，页面据此覆盖（issue #101）
+          waitingForRestore: sessionManager.isWaitingForRestore(msg.sessionId),
         });
         // 订阅快照本身是同步拼的，占用要先读一次 storage——单独补一帧，新开的窗口
         // 不用等到下一次 message_end 才画出占用环。
@@ -138,6 +141,7 @@ const chatClientHandlers: ClientHandlerMap = {
           type: 'session_loaded',
           sessionId: msg.sessionId,
           session: loaded ? toSessionSnapshot(loaded) : null,
+          waitingForRestore: sessionManager.isWaitingForRestore(msg.sessionId),
         });
         if (loaded) sessionManager.pushStoredContextUsage(msg.sessionId, loaded.record);
       }
@@ -148,6 +152,7 @@ const chatClientHandlers: ClientHandlerMap = {
         type: 'session_loaded',
         sessionId: msg.sessionId,
         session: loaded ? toSessionSnapshot(loaded) : null,
+        waitingForRestore: sessionManager.isWaitingForRestore(msg.sessionId),
       });
       // 冷加载也要能看到占用环：会话在最后一个观众离开约 60s 后就被回收、SW 也会闲置
       // 终止，所以「关掉侧边栏过一会儿再点开长会话」走的正是这条路。
@@ -308,49 +313,53 @@ const chatClientHandlers: ClientHandlerMap = {
     const deleted: string[] = [];
     const failed: string[] = [];
     let lastError = '';
-    for (const sessionId of msg.sessionIds) {
-      // Validate sessionId before any path construction. The handler is a
-      // message boundary that must not trust client input — interpolating
-      // a malicious value (empty, `..`, `/etc`, `a/../b`) into the path
-      // would let `vfs.rm({recursive:true})` escape `/workspaces/` and
-      // wipe `/`, `/home`, or `~/.cebian/` (skills + prompts).
-      // Lock to the shape of `crypto.randomUUID()`. 批量下逐条校验——一条脏 id
-      // 不能让整批过关，也不该让整批失败。
-      if (!isValidSessionId(sessionId)) {
-        console.warn('[session_delete] rejecting non-UUID sessionId:', sessionId);
-        failed.push(sessionId);
-        lastError = 'invalid session id';
-        continue;
-      }
-      try {
-        // Cancel any pending grace timer — the session is going away.
-        cancelGrace(sessionId);
-        // Best-effort workspace cleanup. `vfs.rm({force:true})` already
-        // tolerates ENOENT, so no exists pre-check is needed. Tolerate any
-        // other VFS error and continue with DB deletion — a leaked workspace
-        // is recoverable via the VFS browser; an orphan session row would
-        // be more confusing.
-        const workspacePath = workspaceRootForSession(sessionId);
-        try {
-          await vfs.rm(workspacePath, { recursive: true, force: true });
-        } catch (err) {
-          console.warn(`[session_delete] failed to remove workspace ${workspacePath}:`, err);
+    // 整批删除（含工作区清理）都在会话写入的共享计数内（issue #101）：备份恢复进行中就等它
+    // 结束；也不会有删到一半的清理跨过恢复提交、把刚恢复进来的同 id 会话删掉
+    await sessionWriteGate.withShared(async () => {
+      for (const sessionId of msg.sessionIds) {
+        // Validate sessionId before any path construction. The handler is a
+        // message boundary that must not trust client input — interpolating
+        // a malicious value (empty, `..`, `/etc`, `a/../b`) into the path
+        // would let `vfs.rm({recursive:true})` escape `/workspaces/` and
+        // wipe `/`, `/home`, or `~/.cebian/` (skills + prompts).
+        // Lock to the shape of `crypto.randomUUID()`. 批量下逐条校验——一条脏 id
+        // 不能让整批过关，也不该让整批失败。
+        if (!isValidSessionId(sessionId)) {
+          console.warn('[session_delete] rejecting non-UUID sessionId:', sessionId);
+          failed.push(sessionId);
+          lastError = 'invalid session id';
+          continue;
         }
-        await sessionStore.delete(sessionId);
-        deleted.push(sessionId);
-        // 库里已经删掉了 = 这条就算删成功。内存态清理单独隔离，免得它出错把一次
-        // 真实的删除误报成失败（下面会据 deleted / failed 分别广播与回报）。
         try {
-          sessionManager.destroySession(sessionId);
+          // Cancel any pending grace timer — the session is going away.
+          cancelGrace(sessionId);
+          // Best-effort workspace cleanup. `vfs.rm({force:true})` already
+          // tolerates ENOENT, so no exists pre-check is needed. Tolerate any
+          // other VFS error and continue with DB deletion — a leaked workspace
+          // is recoverable via the VFS browser; an orphan session row would
+          // be more confusing.
+          const workspacePath = workspaceRootForSession(sessionId);
+          try {
+            await vfs.rm(workspacePath, { recursive: true, force: true });
+          } catch (err) {
+            console.warn(`[session_delete] failed to remove workspace ${workspacePath}:`, err);
+          }
+          await sessionStore.delete(sessionId);
+          deleted.push(sessionId);
+          // 库里已经删掉了 = 这条就算删成功。内存态清理单独隔离，免得它出错把一次
+          // 真实的删除误报成失败（下面会据 deleted / failed 分别广播与回报）。
+          try {
+            sessionManager.destroySession(sessionId);
+          } catch (err) {
+            console.warn(`[session_delete] failed to tear down agent for ${sessionId}:`, err);
+          }
         } catch (err) {
-          console.warn(`[session_delete] failed to tear down agent for ${sessionId}:`, err);
+          console.warn(`[session_delete] failed to delete ${sessionId}:`, err);
+          failed.push(sessionId);
+          lastError = err instanceof Error ? err.message : String(err);
         }
-      } catch (err) {
-        console.warn(`[session_delete] failed to delete ${sessionId}:`, err);
-        failed.push(sessionId);
-        lastError = err instanceof Error ? err.message : String(err);
       }
-    }
+    });
     // Broadcast deletion to all connected ports
     if (deleted.length > 0) broadcastAll({ type: 'session_deleted', sessionIds: deleted });
     if (failed.length > 0) {
@@ -383,7 +392,7 @@ const chatClientHandlers: ClientHandlerMap = {
     }
     if (ids.length > 0) {
       try {
-        await sessionStore.updatePlacement(ids, msg.placement);
+        await sessionWriteGate.withShared(() => sessionStore.updatePlacement(ids, msg.placement));
         broadcastAll({
           type: 'session_placement_changed',
           sessionIds: ids,
@@ -432,22 +441,25 @@ const chatClientHandlers: ClientHandlerMap = {
       fail('invalid session or entry id');
       return;
     }
-    let forked: { id: string; title: string };
-    try {
-      forked = await sessionStore.fork(sessionId, entryId);
-    } catch (err) {
-      console.warn('[session_fork] failed:', err);
-      fail(err instanceof Error ? err.message : String(err));
-      return;
-    }
-    const srcWorkspace = workspaceRootForSession(sessionId);
-    const dstWorkspace = workspaceRootForSession(forked.id);
-    try {
-      await vfs.copyDir(srcWorkspace, dstWorkspace);
-    } catch (err) {
-      console.warn(`[session_fork] failed to copy workspace ${srcWorkspace} → ${dstWorkspace}:`, err);
-    }
-    post(port, { type: 'session_forked', sessionId: forked.id, title: forked.title });
+    // 建会话与复制工作区都在会话写入的共享计数内（issue #101）
+    await sessionWriteGate.withShared(async () => {
+      let forked: { id: string; title: string };
+      try {
+        forked = await sessionStore.fork(sessionId, entryId);
+      } catch (err) {
+        console.warn('[session_fork] failed:', err);
+        fail(err instanceof Error ? err.message : String(err));
+        return;
+      }
+      const srcWorkspace = workspaceRootForSession(sessionId);
+      const dstWorkspace = workspaceRootForSession(forked.id);
+      try {
+        await vfs.copyDir(srcWorkspace, dstWorkspace);
+      } catch (err) {
+        console.warn(`[session_fork] failed to copy workspace ${srcWorkspace} → ${dstWorkspace}:`, err);
+      }
+      post(port, { type: 'session_forked', sessionId: forked.id, title: forked.title });
+    });
   },
 
   /**
@@ -471,7 +483,7 @@ const chatClientHandlers: ClientHandlerMap = {
       return;
     }
     try {
-      if (!(await sessionStore.rename(sessionId, title))) {
+      if (!(await sessionWriteGate.withShared(() => sessionStore.rename(sessionId, title)))) {
         fail('session not found');
         return;
       }

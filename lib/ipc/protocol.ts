@@ -294,8 +294,14 @@ export type ServerMessage =
       /** 分支点信息（稀疏，仅兄弟数 ≥2 的 entry）。只在「分支结构可能变化」的
        *  帧携带（订阅快照 / 切换分支后）；缺省表示「维持上一帧的值」，前端不清空。 */
       branchInfo?: Record<string, BranchEntryInfo>;
+      /** 会话有发送 / 重试 / 编辑正在等备份恢复结束（issue #101）。只在订阅快照里携带，页面据此
+       *  覆盖本地的等待状态；其余广播缺省，表示维持现值。 */
+      waitingForRestore?: boolean;
     }
   | { type: 'agent_start'; sessionId: string }
+  /** 会话有发送 / 重试 / 编辑正在等备份恢复结束（issue #101）：`waiting` 为 true 时页面在运行态
+   *  区域显示等待提示；等待结束（放行或被停止）时广播 false。订阅快照另带 `waitingForRestore`。 */
+  | { type: 'restore_wait'; sessionId: string; waiting: boolean }
   /** 两个全量边界（session_state / message_end / agent_end）之间的流式增量帧
    *  （一次合并窗内的操作序列，按序应用）。应用失败说明副本漂移，订阅方应
    *  重发 subscribe 拉取权威快照；对着过期副本应用产生的短暂错乱也会被下一
@@ -324,7 +330,8 @@ export type ServerMessage =
   | { type: 'error'; sessionId: string | null; error: string; runContinues?: true }
   | { type: 'tool_pending'; sessionId: string; toolName: string; toolCallId: string; args: any }
   | { type: 'tool_resolved'; sessionId: string; toolName: string }
-  | { type: 'session_loaded'; sessionId: string; session: SessionSnapshot | null }
+  /** `waitingForRestore`：同 session_state，订阅快照总是携带。 */
+  | { type: 'session_loaded'; sessionId: string; session: SessionSnapshot | null; waitingForRestore?: boolean }
   | { type: 'session_list_result'; sessions: SessionMeta[] }
   /** `session_list` 失败。刻意不复用通用 `error`：那条会被聊天视图当成本轮对话出错，
    *  清掉运行态并弹错误条，而拉列表失败与正在进行的对话毫无关系。 */

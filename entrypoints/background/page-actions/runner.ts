@@ -46,6 +46,7 @@ import type {
 } from '@/lib/page-actions/types';
 import { resolveProviderApiKey } from '../providers/credentials';
 import { sessionStore } from '../chat/session-store';
+import { sessionWriteGate } from '../chat/session-write-gate';
 import { runTransform } from './transform';
 
 /**
@@ -245,16 +246,20 @@ export async function materializeHandoff(
     timestamp: now,
   };
   const sessionId = crypto.randomUUID();
-  await sessionStore.createWithMessages(
-    {
-      id: sessionId,
-      title: defaultSessionTitle(req.text),
-      model: identity.modelId,
-      provider: identity.provider,
-      userInstructions: '',
-      thinkingLevel: 'medium',
-    },
-    [userMsg, assistantMsg],
+  // 建会话走会话写入的共享计数（issue #101）：备份恢复进行中就等它结束再写，替换恢复不会
+  // 把刚建好的会话清掉
+  await sessionWriteGate.withShared(() =>
+    sessionStore.createWithMessages(
+      {
+        id: sessionId,
+        title: defaultSessionTitle(req.text),
+        model: identity.modelId,
+        provider: identity.provider,
+        userInstructions: '',
+        thinkingLevel: 'medium',
+      },
+      [userMsg, assistantMsg],
+    ),
   );
   await pendingSidePanelHandoff.setValue({ sessionId, windowId });
 }
