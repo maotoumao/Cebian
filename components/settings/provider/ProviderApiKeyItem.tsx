@@ -2,16 +2,17 @@ import { useState, useMemo, useEffect } from "react";
 import { toast } from "sonner";
 import { Unplug, Save } from "lucide-react";
 import { complete } from "@earendil-works/pi-ai/compat";
-import { getBuiltinModels, type BuiltinProvider } from '@earendil-works/pi-ai/providers/all';
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { PasswordInput } from "@/components/ui/password-input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Badge } from "@/components/ui/badge";
+import { BuiltinExtraModels } from "@/components/settings/provider/BuiltinExtraModels";
 import { isCustomProvider } from "@/lib/providers/custom-models";
+import { getCatalogModels } from "@/lib/providers/extra-models";
 import { API_KEY_CHECK_URLS } from "@/lib/providers/registry";
 import { t } from "@/lib/i18n";
-import type { ApiKeyCredential } from "@/lib/persistence/storage";
+import type { ApiKeyCredential, BuiltinExtraModelDef } from "@/lib/persistence/storage";
 
 /** 拿 provider 的某个模型发一次极短补全，回复里有 "ok" 即视为 key 有效。 */
 async function verifyKeyByCompletion(model: Model<Api>, apiKey: string): Promise<void> {
@@ -67,6 +68,9 @@ interface ProviderApiKeyItemProps {
   credential?: ApiKeyCredential;
   onSave: (credential: ApiKeyCredential) => void;
   onRemove?: () => void;
+  /** 该内置厂商的额外模型（#68）；与 onExtraModelsChange 一起传入才显示「额外模型」区。 */
+  extraModels?: BuiltinExtraModelDef[];
+  onExtraModelsChange?: (update: (models: BuiltinExtraModelDef[]) => BuiltinExtraModelDef[], key?: string) => void;
 }
 
 export function ProviderApiKeyItem({
@@ -76,6 +80,8 @@ export function ProviderApiKeyItem({
   credential,
   onSave,
   onRemove,
+  extraModels,
+  onExtraModelsChange,
 }: ProviderApiKeyItemProps) {
   const [key, setKey] = useState(credential?.apiKey ?? "");
   const [saving, setSaving] = useState(false);
@@ -88,18 +94,18 @@ export function ProviderApiKeyItem({
     setKey(credential?.apiKey ?? "");
   }, [credential?.apiKey]);
 
-  const cheapestModel = useMemo(() => {
-    try {
-      const models = modelsProp ?? (isCustomProvider(provider) ? [] : (getBuiltinModels(provider as BuiltinProvider) as Model<Api>[]));
-      if (models.length === 0) return undefined;
+  // 只看目录（或传入的模型）：额外模型不参与「最便宜模型」验钥，免得拿一个未经验证的 id 去探测
+  const models = useMemo(
+    () => modelsProp ?? (isCustomProvider(provider) ? [] : getCatalogModels(provider)),
+    [provider, modelsProp],
+  );
 
-      return models.reduce((min, m) =>
-        m.cost.input + m.cost.output < min.cost.input + min.cost.output ? m : min,
-      );
-    } catch {
-      return undefined;
-    }
-  }, [provider, modelsProp]);
+  const cheapestModel = useMemo(() => {
+    if (models.length === 0) return undefined;
+    return models.reduce((min, m) =>
+      m.cost.input + m.cost.output < min.cost.input + min.cost.output ? m : min,
+    );
+  }, [models]);
 
   const handleSave = async () => {
     if (!cheapestModel || !key.trim()) return;
@@ -174,6 +180,10 @@ export function ProviderApiKeyItem({
     );
   };
 
+  // 「额外模型」区：仅内置厂商；存了 key（或已经加过额外模型）才显示，免得每个未配置的提供商下都多一行
+  const showExtraModels =
+    !!onExtraModelsChange && !isCustomProvider(provider) && (!!credential || (extraModels?.length ?? 0) > 0);
+
   if (!cheapestModel) {
     return (
       <div className="flex items-center gap-2">
@@ -232,6 +242,15 @@ export function ProviderApiKeyItem({
           <Unplug className="size-3.5" />
         </Button>
       </div>
+
+      {showExtraModels && onExtraModelsChange && (
+        <BuiltinExtraModels
+          catalog={models}
+          apiKey={credential?.apiKey}
+          models={extraModels ?? []}
+          onChange={onExtraModelsChange}
+        />
+      )}
     </div>
   );
 }

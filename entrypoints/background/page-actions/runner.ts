@@ -17,6 +17,7 @@ import { getUiLanguage, initI18n } from '@/lib/i18n';
 import {
   providerCredentials,
   customProviders,
+  builtinExtraModels,
   lastSelectedModel,
   pageActionsConfig,
   pageInteractionSettings,

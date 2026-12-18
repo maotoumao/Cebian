@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState } from 'react';
 import { Plus, Trash2, Pencil } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { PasswordInput } from '@/components/ui/password-input';
@@ -8,21 +8,27 @@ import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Accordion, AccordionItem, AccordionContent, AccordionTrigger } from '@/components/ui/accordion';
 import type { CustomProviderConfig, CustomModelDef } from '@/lib/persistence/storage';
-import { applyFetchedSelection, fetchRemoteModels } from '@/lib/providers/custom-models';
+import { fetchRemoteModels, newModelDef } from '@/lib/providers/custom-models';
 import { ModelList } from '@/components/settings/provider/ModelList';
 import type { ModelFieldPatch } from '@/components/settings/provider/ModelListItem';
+import { useModelListEditor } from '@/hooks/useModelListEditor';
 import { HeadersEditor, headerRowsToRecord, recordToHeaderRows, type HeaderRow } from '@/components/settings/HeadersEditor';
 import { t } from '@/lib/i18n';
 
 // ─── Shared form body (used by both create and edit) ───
 
-interface ProviderFormFields {
+/** 表单里用户可直接改的字段（`onFieldChange` 的补丁范围）。 */
+interface ProviderFormDraft {
   name: string;
   baseUrl: string;
   apiKey: string;
   models: CustomModelDef[];
   headers: HeaderRow[];
   manualModelId: string;
+}
+
+/** 表单渲染所需的全部状态：草稿 + 「自动获取」的过程状态（只读，由 hook 维护）。 */
+interface ProviderFormFields extends ProviderFormDraft {
   fetching: boolean;
   fetchError: string;
   /** 「自动获取」拿到的远端模型 id，等用户在弹窗里勾选；`null` = 弹窗未打开。 */
@@ -46,9 +52,9 @@ function ProviderFormBody({
   submitDisabled,
 }: {
   fields: ProviderFormFields;
-  onFieldChange: (patch: Partial<ProviderFormFields>) => void;
+  onFieldChange: (patch: Partial<ProviderFormDraft>) => void;
   onFetchModels: () => void;
-  onConfirmPicked: (selected: ReadonlySet<string>) => void;
+  onConfirmPicked: (selected: ReadonlySet<string>, initial: ReadonlySet<string>) => void;
   onCancelPick: () => void;
   onAddManualModel: () => void;
   onRemoveModels: (modelIds: string[]) => void;
@@ -165,82 +171,43 @@ function useProviderForm(initial?: { name: string; baseUrl: string; apiKey: stri
   const [apiKey, setApiKey] = useState(initial?.apiKey ?? '');
   const [models, setModels] = useState<CustomModelDef[]>(initial?.models ?? []);
   const [headers, setHeaders] = useState<HeaderRow[]>(recordToHeaderRows(initial?.headers));
-  const [manualModelId, setManualModelId] = useState('');
-  const [fetching, setFetching] = useState(false);
-  const [fetchError, setFetchError] = useState('');
-  const [pickerRemoteIds, setPickerRemoteIds] = useState<string[] | null>(null);
-  // 拉取代次：表单被重置 / 重新打开编辑、或端点参数变了，在途的拉取就作废——否则迟到的结果
-  // 会在之后的表单里弹出上一个端点的模型勾选框（最长等 10 秒超时）。
-  const fetchGenerationRef = useRef(0);
-  const invalidateFetch = () => {
-    fetchGenerationRef.current += 1;
-    setFetching(false);
+  const editor = useModelListEditor({
+    models,
+    // 草稿是组件内同步状态，合并键用不上
+    onModelsChange: update => setModels(update),
+    createModel: newModelDef,
+  });
+
+  const fields: ProviderFormFields = {
+    name,
+    baseUrl,
+    apiKey,
+    models,
+    headers,
+    manualModelId: editor.manualModelId,
+    fetching: editor.fetching,
+    fetchError: editor.fetchError,
+    pickerRemoteIds: editor.pickerRemoteIds,
   };
 
-  const fields: ProviderFormFields = { name, baseUrl, apiKey, models, headers, manualModelId, fetching, fetchError, pickerRemoteIds };
-
-  const onFieldChange = (patch: Partial<ProviderFormFields>) => {
-    if (patch.baseUrl !== undefined || patch.apiKey !== undefined || patch.headers !== undefined) invalidateFetch();
+  const onFieldChange = (patch: Partial<ProviderFormDraft>) => {
+    // 端点参数变了，在途的拉取作废
+    if (patch.baseUrl !== undefined || patch.apiKey !== undefined || patch.headers !== undefined) editor.invalidateFetch();
     if (patch.name !== undefined) setName(patch.name);
     if (patch.baseUrl !== undefined) setBaseUrl(patch.baseUrl);
     if (patch.apiKey !== undefined) setApiKey(patch.apiKey);
     if (patch.models !== undefined) setModels(patch.models);
     if (patch.headers !== undefined) setHeaders(patch.headers);
-    if (patch.manualModelId !== undefined) setManualModelId(patch.manualModelId);
-    if (patch.pickerRemoteIds !== undefined) setPickerRemoteIds(patch.pickerRemoteIds);
+    if (patch.manualModelId !== undefined) editor.setManualModelId(patch.manualModelId);
   };
 
-  const handleFetchModels = async () => {
+  const handleFetchModels = () => {
     if (!baseUrl.trim()) return;
-    const generation = ++fetchGenerationRef.current;
-    setFetching(true);
-    setFetchError('');
-    try {
+    void editor.fetchModels(async () => {
       const remote = await fetchRemoteModels(baseUrl, apiKey, headerRowsToRecord(headers));
-      if (generation !== fetchGenerationRef.current) return;
-      // 不直接改列表：先让用户在弹窗里勾选（issue #86），确定时再按勾选合并
-      setPickerRemoteIds([...new Set(remote.map(r => r.id))]);
-      setFetchError('');
-    } catch {
-      if (generation !== fetchGenerationRef.current) return;
-      setFetchError(t('provider.form.fetchFailed'));
-    } finally {
-      if (generation === fetchGenerationRef.current) setFetching(false);
-    }
+      return remote.map(r => r.id);
+    });
   };
-
-  const handleConfirmPicked = (selected: ReadonlySet<string>) => {
-    const remoteIds = pickerRemoteIds;
-    setPickerRemoteIds(null);
-    if (!remoteIds) return;
-    // 按 modelId 合并：勾上的保留既有配置，不在这次获取结果里的（如手动添加的）不受影响
-    setModels(prev => applyFetchedSelection(prev, remoteIds, selected));
-  };
-
-  const handleCancelPick = () => setPickerRemoteIds(null);
-
-  const handleAddManualModel = () => {
-    const id = manualModelId.trim();
-    if (!id || models.some(m => m.modelId === id)) return;
-    setModels([...models, { modelId: id, name: id, reasoning: false, image: false }]);
-    setManualModelId('');
-  };
-
-  const handleRemoveModels = (modelIds: string[]) => {
-    const removed = new Set(modelIds);
-    setModels(prev => prev.filter(m => !removed.has(m.modelId)));
-  };
-
-  const handleToggleReasoning = (modelId: string) =>
-    setModels(models.map(m => m.modelId === modelId ? { ...m, reasoning: !m.reasoning } : m));
-
-  const handleToggleImage = (modelId: string) =>
-    setModels(models.map(m => m.modelId === modelId ? { ...m, image: !m.image } : m));
-
-  const handleModelFieldChange = (
-    modelId: string,
-    patch: ModelFieldPatch,
-  ) => setModels(models.map(m => (m.modelId === modelId ? { ...m, ...patch } : m)));
 
   const reset = () => {
     setName('');
@@ -248,13 +215,22 @@ function useProviderForm(initial?: { name: string; baseUrl: string; apiKey: stri
     setApiKey('');
     setModels([]);
     setHeaders([]);
-    setManualModelId('');
-    setFetchError('');
-    setPickerRemoteIds(null);
-    invalidateFetch();
+    editor.reset();
   };
 
-  return { fields, onFieldChange, handleFetchModels, handleConfirmPicked, handleCancelPick, handleAddManualModel, handleRemoveModels, handleToggleReasoning, handleToggleImage, handleModelFieldChange, reset };
+  return {
+    fields,
+    onFieldChange,
+    handleFetchModels,
+    handleConfirmPicked: editor.confirmPicked,
+    handleCancelPick: editor.cancelPick,
+    handleAddManualModel: editor.addManualModel,
+    handleRemoveModels: editor.removeModels,
+    handleToggleReasoning: editor.toggleReasoning,
+    handleToggleImage: editor.toggleImage,
+    handleModelFieldChange: editor.changeModel,
+    reset,
+  };
 }
 
 // ─── Create form ───
@@ -347,15 +323,14 @@ export function CustomProviderCard({ config, apiKey, onUpdate, onRemove }: Custo
   });
 
   const openEdit = () => {
-    // Re-init form from current props each time edit is opened
+    // Re-init form from current props each time edit is opened（同时作废上次编辑残留的拉取与勾选）
+    form.reset();
     form.onFieldChange({
       name: config.name,
       baseUrl: config.baseUrl,
       apiKey,
       models: config.models,
       headers: recordToHeaderRows(config.headers),
-      manualModelId: '',
-      pickerRemoteIds: null,
     });
     setEditing(true);
   };

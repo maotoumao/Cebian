@@ -76,6 +76,7 @@ import { broadcastAll } from '../ipc/port-registry';
 import {
   providerCredentials,
   customProviders as customProvidersStorage,
+  builtinExtraModels,
   lastSelectedModel,
   compactionModel,
   compactionSettings,
@@ -140,6 +141,14 @@ type AgentPhase = 'idle' | 'preparing' | 'running' | 'compacting';
  * 在各自工具文件里实现 ToolGate 并加进这个数组即可，本编排层零改动。
  */
 const PERMISSION_GATES: ToolGate[] = [runSkillGate];
+
+/** 把 `AgentSession.modelKey`（`provider/modelId`）还原成模型身份。provider key 不含 `/`
+ *  （内置 provider 名与 `custom:<uuid>` 都不含），modelId 可能含（如 OpenRouter 的
+ *  `vendor/model`），所以按第一个 `/` 切。 */
+function identityFromModelKey(modelKey: string): ModelIdentity {
+  const slash = modelKey.indexOf('/');
+  return { provider: modelKey.slice(0, slash), modelId: modelKey.slice(slash + 1) };
+}
 
 interface AgentSession {
   agent: Agent;
@@ -572,7 +581,7 @@ class SessionManager {
   }
 
   /**
-   * 解析「本会话该用哪个模型」成 pi-ai 运行时 `Model`。读存储（凭据 + 自定义 provider）
+   * 解析「本会话该用哪个模型」成 pi-ai 运行时 `Model`。读存储（凭据 + 自定义 provider + 额外模型）
    * 后委托纯函数 `resolveModel`。
    *
    * `identity` 是「本会话的模型身份」——来自会话行或 prompt/retry 携带值；缺省（undefined）
@@ -582,15 +591,16 @@ class SessionManager {
   private async resolveSessionModel(
     identity?: ModelIdentity,
   ): Promise<{ model: Model<Api>; provider: string; modelId: string } | null> {
-    const [globalModel, creds, customProvs] = await Promise.all([
+    const [globalModel, creds, customProvs, extraModels] = await Promise.all([
       identity ? Promise.resolve(null) : lastSelectedModel.getValue(),
       providerCredentials.getValue(),
       customProvidersStorage.getValue(),
+      builtinExtraModels.getValue(),
     ]);
     const modelCfg = identity ?? globalModel;
     if (!modelCfg) return null;
 
-    const model = resolveModel(modelCfg, creds, customProvs ?? []);
+    const model = resolveModel(modelCfg, creds, customProvs ?? [], extraModels ?? {});
     if (!model) return null;
 
     return { model, provider: modelCfg.provider, modelId: modelCfg.modelId };
@@ -1166,12 +1176,14 @@ class SessionManager {
         agentSession.modelKey = turnKey!;
       } else if (turnKey != null) {
         // 同一个模型也按最新配置重新解析：设置页改了自定义模型（工具调用开关、上下文窗口
-        // 等）要对已打开的对话生效（#83），否则会话一直用建会话时解析出的旧对象。解析失败
-        // 就沿用当前对象——是否报错仍按原来的路径决定，这里只做刷新。
+        // 等）要对已打开的对话生效（#83），否则会话一直用建会话时解析出的旧对象。解析不出
+        // （模型被删 / 额外模型的参照下架，#68）就拒发，不能拿缓存的旧对象发出去——
+        // 排队消息出队也走这里。此时还没写任何会话字段。
         const refreshed = await this.resolveSessionModel(turn.model);
+        if (!refreshed) throw new Error(t('errors.modelUnavailable'));
         // await 期间另一窗口可能已换了模型：只在选择仍是这个模型时写回，免得 state.model 与
         // modelKey 对不上
-        if (refreshed && agentSession.modelKey === turnKey) agentSession.agent.state.model = refreshed.model;
+        if (agentSession.modelKey === turnKey) agentSession.agent.state.model = refreshed.model;
       }
       // 思考档：把 turn 携带的原始偏好对（可能刚换的）当前模型夹成 effective 档，只有
       // effective 变了才更新 + 落库。这样「只换模型、档位没跟着换但新模型不支持现档」也会
@@ -1684,7 +1696,28 @@ class SessionManager {
       console.debug('[session-manager] compact: phase not idle, ignored', sessionId, agentSession.phase);
       return;
     }
+    // 按最新配置重新解析会话模型：活 agent 缓存的对象可能已过期（额外模型被删、参照或上下文
+    // 窗口改了，#68），拿它规划会按旧窗口算、摘要会按旧协议发。过期点击（会话被替换 / 不再
+    // idle / 换了模型）先于解析结果判定、静默放弃；仍是这个会话这个模型却解析不出才拒绝压缩。
+    const modelKey = agentSession.modelKey;
+    const current = await this.resolveSessionModel(identityFromModelKey(modelKey));
+    // 解析期间切分支等树操作可能已过了它自己的 idle 检查入链（它们不占 phase）：等链稳定再继续，
+    // 否则摘要按旧分支生成、落定时被丢弃，切分支的广播也会因 phase 不是 idle 被跳过。
+    // 链稳定之后到置 compacting 之间没有 await，之后入链的切分支会在链内复检 phase 而放弃。
+    for (let chain = agentSession.treeChain; ; chain = agentSession.treeChain) {
+      await chain;
+      if (agentSession.treeChain === chain) break;
+    }
+    if (
+      this.sessions.get(sessionId) !== agentSession ||
+      agentSession.phase !== 'idle' ||
+      agentSession.modelKey !== modelKey ||
+      agentSession.modelFallback
+    ) return;
+    if (!current) throw new Error(t('errors.modelUnavailable'));
     const state = agentSession.agent.state;
+    // 用刚解析的最新对象，规划与摘要（未配独立压缩模型时）都按它来
+    state.model = current.model;
     const decision = planManualCompaction({
       messages: state.messages,
       settings,
@@ -2225,9 +2258,10 @@ class SessionManager {
         : null;
       const modelChanged = turnKey != null && turnKey !== agentSession.modelKey;
       // 同一个模型也按最新配置重新解析（同 prompt），设置页改过的自定义模型配置对重试 /
-      // 编辑重发同样生效（#83）；只有换模型时解析失败才报错，否则沿用当前对象。
+      // 编辑重发同样生效（#83）。解析不出（换的模型不可用，或同一模型已被删 / 参照下架，
+      // #68）一律在回卷之前报错，不拿缓存的旧对象重跑。
       const resolved = turnKey != null ? await this.resolveSessionModel(turn!.model) : null;
-      if (modelChanged && !resolved) throw new Error(t('errors.modelUnavailable'));
+      if (turnKey != null && !resolved) throw new Error(t('errors.modelUnavailable'));
       // 兜底模型只有被本轮 turn 显式带来的模型解除后才允许重跑，语义同 prompt。
       const clearedFallback = turnKey != null && agentSession.modelFallback === true;
       if (agentSession.modelFallback && !clearedFallback) {

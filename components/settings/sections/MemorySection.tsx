@@ -11,6 +11,7 @@ import {
   resolveOrganizeSettings,
   providerCredentials,
   customProviders,
+  builtinExtraModels,
   type MemorySettings,
   type ModelIdentity,
 } from '@/lib/persistence/storage';
@@ -49,6 +50,7 @@ function OrganizeControls({
   const [state] = useStorageItem(memoryOrganizeState, {});
   const [providers] = useStorageItem(providerCredentials, {});
   const [customProviderList] = useStorageItem(customProviders, []);
+  const [extraModels] = useStorageItem(builtinExtraModels, {});
   const { running, trigger } = useMemoryOrganize(onOrganized);
 
   const setModel = (model: ModelIdentity | undefined) =>
@@ -87,6 +89,7 @@ function OrganizeControls({
           activeModel={organize.model ?? null}
           configuredProviders={providers}
           customProviders={customProviderList}
+          extraModels={extraModels}
           onSelect={(provider, modelId) => setModel({ provider, modelId })}
           inheritOption={{
             label: t('settings.memory.organize.followActive'),

@@ -906,6 +906,8 @@ provider:
     contextWindowPlaceholder: "128000（預設）"
     maxTokens: "最大輸出"
     maxTokensPlaceholder: "0（不限）"
+    # $1 = 留空時採用的 token 數
+    tokenDefaultPlaceholder: "$1（預設）"
     tokensHint: "留空即用預設 · 上下文視窗決定何時壓縮歷史，並非硬上限"
     toolCalling: "工具呼叫"
     toolCallingHint: "模型不支援 function calling 時關閉：請求不再附帶工具，模型只能對話"
@@ -937,6 +939,24 @@ provider:
       count: "已選 $1 / $2"
       empty: "供應商沒有回傳任何模型，可以手動新增。"
       noMatch: "沒有符合的模型"
+  # 內建 API Key 供應商的額外模型：內建清單裡還沒有的模型（issue #68）
+  extraModels:
+    # $1 = 額外模型數量
+    title: "額外模型（$1）"
+    hint: "新增這個供應商已推出、但內建清單裡還沒有的模型。請求格式沿用所選的參照模型。"
+    reference: "新模型的參照模型"
+    referenceShort: "參照"
+    # $1 = 模型 ID
+    referenceFor: "$1 的參照模型"
+    referenceHint: "手動新增或從遠端取得的模型都依這個模型的格式送出請求，之後也可以逐一修改。"
+    chooseReference: "選擇參照模型"
+    # $1 = 已從內建清單下架的參照模型 ID
+    referenceMissing: "參照模型 $1 已無法使用，請重新選擇後才能繼續使用這個模型。"
+    included: "已收錄"
+    shadowed: "內建清單已收錄這個模型，這一筆不再生效。"
+    # $1 = 模型 ID
+    alreadyIncluded: "$1 已在內建模型清單中"
+    fetchNeedsKey: "請先在上方儲存 API Key，才能取得這個供應商的模型清單。"
 
 # ─── 工具執行時標籤（在 ToolCard 中顯示）───
 tools:
@@ -1130,6 +1150,7 @@ errors:
   compactionFailed: "上下文壓縮失敗，對話維持不變，請稍後再試。"
   pageActionGone: "找不到該操作。"
   pageActionSaveFailed: "儲存失敗，請重試。"
+  extraModelsSaveFailed: "額外模型儲存失敗，請再試一次。"
   compactionSettingsSaveFailed: "儲存上下文壓縮設定失敗，請重試。"
   followUpSettingSaveFailed: "儲存任務執行中傳送訊息的設定失敗，請重試。"
   queuedMessageGone: "這則訊息已不在佇列中，可能已傳出或在其他視窗被刪除。"

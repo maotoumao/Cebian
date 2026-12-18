@@ -1,23 +1,32 @@
 import { Fragment, useState, useRef, useMemo } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { toast } from 'sonner';
 import { Separator } from '@/components/ui/separator';
 import { ProviderOAuthItem, type OAuthPhase } from '@/components/settings/provider/ProviderOAuthItem';
 import { ProviderApiKeyItem } from '@/components/settings/provider/ProviderApiKeyItem';
 import { CustomProviderForm, CustomProviderCard } from '@/components/settings/provider/CustomProviderForm';
 import { useStorageItem } from '@/hooks/useStorageItem';
+import { useOptimisticStorageItem } from '@/hooks/useOptimisticStorageItem';
 import {
   providerCredentials,
   lastSelectedModel,
   customProviders,
+  builtinExtraModels,
   type ApiKeyCredential,
   type OAuthCredential,
   type ProviderCredentials,
   type CustomProviderConfig,
+  type BuiltinExtraModelDef,
+  type BuiltinExtraModels,
 } from '@/lib/persistence/storage';
 import { OAUTH_PROVIDERS, APIKEY_PROVIDERS } from '@/lib/providers/registry';
 import { customProviderKey } from '@/lib/providers/custom-models';
+import { getProviderExtraModels, normalizeExtraModels } from '@/lib/providers/extra-models';
 import { loginGitHubCopilot, loginOpenAICodex } from '@/lib/providers/oauth';
 import { t } from '@/lib/i18n';
+
+/** 对某厂商额外模型列表的一次改动（套在存储里的最新列表上）。 */
+type ExtraModelsUpdate = (models: BuiltinExtraModelDef[]) => BuiltinExtraModelDef[];
 
 /**
  * ProvidersSection — Settings hub section for managing AI providers.
@@ -29,6 +38,18 @@ export function ProvidersSection() {
   const [providers, setProviders] = useStorageItem(providerCredentials, {});
   const [currentModel, setCurrentModel] = useStorageItem(lastSelectedModel, null);
   const [customs, setCustoms] = useStorageItem(customProviders, []);
+  // 额外模型即改即存，经乐观覆盖层读写：界面显示「存储值 + 未写完的本地改动」，改动同步生效，
+  // 写入串行地对存储最新值读改写（另一个设置标签页刚写的配置不会被整表覆盖）。
+  // undefined = 还没从存储读出来，此时不开放编辑。存储里的值可能来自异常备份，一律规整后使用。
+  const [extraModels, updateExtraModels] = useOptimisticStorageItem(
+    builtinExtraModels,
+    normalizeExtraModels,
+    (err) => {
+      // 写入失败要出声：该改动已回退，否则用户以为改上了
+      console.warn('[providers] save extra models failed:', err);
+      toast.error(t('errors.extraModelsSaveFailed'));
+    },
+  );
   const [oauthStates, setOAuthStates] = useState<Record<string, OAuthPhase>>({});
   const [apiKeysExpanded, setApiKeysExpanded] = useState(false);
   const abortRefs = useRef<Record<string, AbortController>>({});
@@ -69,6 +90,30 @@ export function ProvidersSection() {
     setProviders(next);
     clearActiveModelIfNeeded(provider);
   };
+
+  // 对某厂商额外模型列表的改动套在整份配置上；删空的厂商连键一起去掉
+  const handleExtraModelsChange = (provider: string, update: ExtraModelsUpdate, key?: string) => {
+    updateExtraModels(
+      (all) => {
+        // 规整值是无原型字典，复制时保持（原型同名键只作普通键）
+        const next: BuiltinExtraModels = Object.assign(Object.create(null), all);
+        const models = update(getProviderExtraModels(all, provider));
+        if (models.length > 0) next[provider] = models;
+        else delete next[provider];
+        return next;
+      },
+      key === undefined ? undefined : `${provider}\n${key}`,
+    );
+  };
+
+  // 额外模型的编辑入口：存储读出来之前不开放（见上）
+  const extraModelsProps = (provider: string) =>
+    extraModels !== undefined
+      ? {
+          extraModels: getProviderExtraModels(extraModels, provider),
+          onExtraModelsChange: (update: ExtraModelsUpdate, key?: string) => handleExtraModelsChange(provider, update, key),
+        }
+      : {};
 
   const handleOAuthLogin = async (provider: string) => {
     // Guard against concurrent logins
@@ -198,6 +243,7 @@ export function ProvidersSection() {
               credential={providers[p.provider] as ApiKeyCredential | undefined}
               onSave={(cred) => handleCredentialSave(p.provider, cred)}
               onRemove={() => handleApiKeyRemove(p.provider)}
+              {...extraModelsProps(p.provider)}
             />
           </Fragment>
         ))}
@@ -214,6 +260,7 @@ export function ProvidersSection() {
                     credential={providers[p.provider] as ApiKeyCredential | undefined}
                     onSave={(cred) => handleCredentialSave(p.provider, cred)}
                     onRemove={() => handleApiKeyRemove(p.provider)}
+                    {...extraModelsProps(p.provider)}
                   />
                 </Fragment>
               ))}

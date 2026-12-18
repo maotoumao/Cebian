@@ -75,7 +75,11 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
   // 自定义 provider——用户刚在设置里配好就实时反映，这正是 watch 的正当用途。
   const [creds] = useStorageItem(providerCredentials, {});
   const [customs] = useStorageItem(customProviders, []);
-  const canStartChat = useMemo(() => hasUsableModel(creds, customs), [creds, customs]);
+  const [extraModels] = useStorageItem(builtinExtraModels, {});
+  const canStartChat = useMemo(
+    () => hasUsableModel(creds, customs, extraModels),
+    [creds, customs, extraModels],
+  );
 
   // 新对话：seed 自全局「新对话默认种子」（= 用户上次切到的）。全局种子只是持久化
   // 偏好、不驱动任何实时 UI（真正响应式的是上面的 turn 草稿），故这里直接异步读一次

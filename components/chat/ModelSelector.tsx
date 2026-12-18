@@ -1,11 +1,15 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getBuiltinModels, type BuiltinProvider } from '@earendil-works/pi-ai/providers/all';
-import type { Api, Model } from '@earendil-works/pi-ai';
 import { AlertTriangle, Check, ChevronDown, Settings } from 'lucide-react';
 
-import type { ModelIdentity, ProviderCredentials, CustomProviderConfig } from '@/lib/persistence/storage';
+import type {
+  ModelIdentity,
+  ProviderCredentials,
+  CustomProviderConfig,
+  BuiltinExtraModels,
+} from '@/lib/persistence/storage';
 import { isCustomProvider, findCustomProvider } from '@/lib/providers/custom-models';
+import { getProviderExtraModels, listProviderModels } from '@/lib/providers/extra-models';
 import { isUsableModel, listUsableModelGroups } from '@/lib/providers/usable-models';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -25,6 +29,8 @@ interface ModelSelectorProps {
   activeModel: ModelIdentity | null;
   configuredProviders: ProviderCredentials;
   customProviders: CustomProviderConfig[];
+  /** 内置厂商的额外模型（#68），与目录一起列出。 */
+  extraModels: BuiltinExtraModels;
   onSelect: (provider: string, modelId: string) => void;
   /** 是否在底部展示「添加更多模型」入口（点击跳转设置）。设置页内复用时省略即隐藏。 */
   showAddModels?: boolean;
@@ -36,6 +42,7 @@ export function ModelSelector({
   activeModel,
   configuredProviders,
   customProviders,
+  extraModels,
   onSelect,
   showAddModels = false,
   inheritOption,
@@ -45,8 +52,8 @@ export function ModelSelector({
   const [commandValue, setCommandValue] = useState('');
 
   const providerModels = useMemo(
-    () => listUsableModelGroups(configuredProviders, customProviders),
-    [configuredProviders, customProviders],
+    () => listUsableModelGroups(configuredProviders, customProviders, extraModels),
+    [configuredProviders, customProviders, extraModels],
   );
 
   // 展示名：能查到就用友好名，查不到（模型已下架 / provider 配置已删）就退回 modelId
@@ -61,20 +68,19 @@ export function ModelSelector({
       return md?.name ?? activeModel.modelId;
     }
 
-    // Built-in provider
-    try {
-      const models = getBuiltinModels(activeModel.provider as BuiltinProvider) as Model<Api>[];
-      return models.find(m => m.id === activeModel.modelId)?.name ?? activeModel.modelId;
-    } catch {
-      return activeModel.modelId;
-    }
-  }, [activeModel, customProviders]);
+    // Built-in provider：目录 + 额外模型；参照模型下架而不可用的额外模型仍显示它自己的名字
+    const model = listProviderModels(activeModel.provider, extraModels)
+      .find(m => m.id === activeModel.modelId);
+    const extra = getProviderExtraModels(extraModels, activeModel.provider)
+      .find(m => m.modelId === activeModel.modelId);
+    return model?.name ?? extra?.name ?? activeModel.modelId;
+  }, [activeModel, customProviders, extraModels]);
 
   // 选中的模型已不在可选列表里（被下架 / 自定义模型被删 / provider 凭据被移除）。判据与
   // 下拉列表同源，所以「列表里选不到」与「标为不可用」永远一致（issue #62）。
   const activeUnavailable = useMemo(
-    () => !!activeModel && !isUsableModel(activeModel, configuredProviders, customProviders),
-    [activeModel, configuredProviders, customProviders],
+    () => !!activeModel && !isUsableModel(activeModel, configuredProviders, customProviders, extraModels),
+    [activeModel, configuredProviders, customProviders, extraModels],
   );
 
   // 触发按钮文案：选了具体模型显示其名（`activeModelName` 仅在没选时为 null）；没选时
