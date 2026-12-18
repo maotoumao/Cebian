@@ -5,6 +5,7 @@
 extName: "Cebian · 开源 AI 侧边栏智能体"
 extDescription: "浏览器侧边栏里的 AI 智能体，用你自己的 OpenAI / Anthropic / Google API Key，免订阅、无账号。读网页、拾取元素、装 MCP 工具、跑 Skill 工作流，数据全部本地存储。AGPL-3.0 开源。"
 actionTitle: "打开 Cebian 侧边栏"
+commandSummarizePage: "在新对话中总结当前页面"
 
 # ─── 通用（UI 中复用）───
 common:
@@ -135,6 +136,9 @@ pageActions:
     # $1 = 脚本抛出的错误
     transformFailed: "后处理脚本执行失败，显示原始输出——$1"
     empty: "没有输出。"
+  summarizePage:
+    menuTitle: "用 Cebian 总结此页面"
+    defaultPrompt: "读取当前页面内容，简明扼要地总结要点。"
 
 # ─── 设置 ───
 settings:
@@ -254,6 +258,14 @@ settings:
       hint: "划词工具条使用的模型与思考深度。通常选择速度快、成本低的模型即可。模型默认与对话模型相同，思考深度默认不指定；每个操作可单独设置。"
       followMain: "与对话模型相同"
       thinkingUnset: "不指定（默认）"
+    shortcut:
+      title: "总结页面快捷键"
+      hint: "按下快捷键，或在网页上右键选择「用 Cebian 总结此页面」，即可打开侧边栏并在新对话中总结该页面。"
+      binding: "快捷键"
+      unset: "未设置"
+      change: "修改快捷键"
+      prompt: "提示词"
+      promptHint: "作为新对话的第一条消息发送，所总结的页面会作为来源标签附在消息上。留空则使用默认提示词。"
   appearance:
     title: "外观"
     language:
@@ -713,6 +725,8 @@ chat:
     recordingHarFailed: "HAR 保存失败"
     recordingHarDownload: "下载 HAR（完整网络记录）"
     recordingHarOpen: "打开 HAR（完整网络记录）"
+    # 「总结当前页」消息上的来源标签（#95）；$1 = 页面标题或域名
+    goToPage: "前往页面：$1"
   recorder:
     start: "开始录制"
     stop: "停止录制（会随下一条消息发送）"
@@ -1155,6 +1169,7 @@ errors:
   compactionFailed: "上下文压缩失败，对话保持不变，请稍后重试。"
   pageActionGone: "找不到该操作。"
   pageActionSaveFailed: "保存失败，请重试。"
+  summaryPromptSaveFailed: "总结提示词保存失败，请重试。"
   extraModelsSaveFailed: "额外模型保存失败，请重试。"
   compactionSettingsSaveFailed: "保存上下文压缩设置失败，请重试。"
   followUpSettingSaveFailed: "保存任务运行中发送消息的设置失败，请重试。"

@@ -42,6 +42,8 @@ export default defineConfig({
       'bookmarks', 'history', 'cookies', 'topSites', 'sessions',
       'downloads', 'notifications',
       'clipboardRead',
+      // 页面右键菜单「总结当前页」（#95，entrypoints/background/page-summary.ts）；无安装警告。
+      'contextMenus',
       // 去掉发往 MCP 服务器的 Origin 头（entrypoints/background/mcp/origin-rules.ts）。
       // WithHostAccess 版本没有安装警告，复用已有的 <all_urls> 主机权限。
       'declarativeNetRequestWithHostAccess',
@@ -52,6 +54,14 @@ export default defineConfig({
     ...(browser === 'firefox' && { optional_permissions: ['webRequest'] }),
     action: {
       default_title: '__MSG_actionTitle__',
+    },
+    // 快捷键「总结当前页」（#95）：命令名与 lib/page-actions/quick-prompt.ts 的 SUMMARIZE_PAGE_COMMAND 一致；
+    // 用户可在 chrome://extensions/shortcuts 改绑或清除。
+    commands: {
+      'summarize-page': {
+        suggested_key: { default: 'Alt+Shift+S' },
+        description: '__MSG_commandSummarizePage__',
+      },
     },
     // 内容脚本注入的悬浮球 <img> 由页面渲染进程加载扩展资源，必须显式声明为
     // web_accessible_resources，否则 Chrome 会拦截、图标渲染不出。

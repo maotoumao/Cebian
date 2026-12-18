@@ -20,6 +20,7 @@ import { ChatPage } from './pages/chat';
 import { useSidePanelToggle } from './useSidePanelToggle';
 import { useSidePanelHandoff } from './useSidePanelHandoff';
 import { useReturnToChatOnQuote } from './useSidePanelQuotes';
+import { useReturnToChatOnQuickPrompt } from './useSidePanelQuickPrompts';
 
 // Lazy-load Settings: pulls in CodeMirror, react-arborist, lightning-fs,
 // all provider/MCP forms, etc. — a large chunk that's only needed once
@@ -78,6 +79,12 @@ function App() {
     if (!pathnameRef.current.startsWith('/chat/')) navigateRef.current(lastChatPath, { replace: true });
   }, []);
   useReturnToChatOnQuote(returnToChat);
+  // 快捷键 / 右键菜单「总结当前页」（#95）送达时，停在非聊天页就直接去新对话（提问由聊天页发出，
+  // 已在聊天页时由它自己切到新对话）。
+  const goToNewChatForQuickPrompt = useCallback(() => {
+    if (!pathnameRef.current.startsWith('/chat/')) navigateRef.current('/chat/new', { replace: true });
+  }, []);
+  useReturnToChatOnQuickPrompt(goToNewChatForQuickPrompt);
 
   // 记住最近访问过的聊天路由（/chat/new 或 /chat/:sessionId），供退出设置时回到原处。
   useEffect(() => {

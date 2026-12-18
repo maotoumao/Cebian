@@ -7,6 +7,8 @@ import { InlineRadioGroup, type RadioOption } from '@/components/settings/Inline
 import { PageScopeEditor } from '@/components/settings/page-interaction/PageScopeEditor';
 import { ToolbarActionList } from '@/components/settings/page-interaction/ToolbarActionList';
 import { ToolbarActionEditor } from '@/components/settings/page-interaction/ToolbarActionEditor';
+import { ModelThinkingFields } from '@/components/settings/page-interaction/ModelThinkingFields';
+import { SummaryShortcutCard } from '@/components/settings/page-interaction/SummaryShortcutCard';
 import type { SettingsOutletContext } from '@/components/settings/SettingsLayout';
 import { useStorageItem } from '@/hooks/useStorageItem';
 import {
@@ -55,8 +57,8 @@ function PageScopeField({
 }
 
 /**
- * 页面交互设置的主面板：两块 UI 的显示开关与页面生效范围、工具条模型（复用聊天的
- * `ModelSelector`，`inheritOption` 提供「跟随主模型」）、工具条动作列表。
+ * 页面交互设置的主面板：两块 UI 的显示开关与页面生效范围、工具条模型与思考档位（复用
+ * 聊天的选择器，inherit 项分别是「跟随主模型」与「不指定」）、工具条动作列表、总结页面快捷键。
  */
 function PageInteractionPanel({ onEditAction }: { onEditAction: (id: string) => void }) {
   const [stored, setStored] = useStorageItem(pageInteractionSettings, undefined);
@@ -186,6 +188,8 @@ function PageInteractionPanel({ onEditAction }: { onEditAction: (id: string) => 
           onCreate={() => onEditAction(NEW_ACTION_SEGMENT)}
         />
       </div>
+
+      <SummaryShortcutCard />
     </div>
   );
 }

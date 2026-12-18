@@ -25,6 +25,7 @@ import {
 } from './types';
 import { MAX_ATTACHMENT_COUNT, type QuoteAttachment } from '@/lib/agent/attachments';
 import { isExtensionPageSender } from '@/lib/ipc/sender';
+import { listQuickPrompts, markQuickPromptPaused, removeConfirmedQuickPrompts } from './quick-prompt-queue';
 
 /**
  * 执行一次划词动作的流式 LLM 调用。由 background 注入（它耦合 resolveProviderApiKey 等
@@ -67,6 +68,25 @@ async function refreshOpenPanels(): Promise<void> {
   }
 }
 
+/**
+ * 打开指定窗口的侧边栏（已开着时是空操作）。必须在用户手势回调里**同步**调用、且排在任何
+ * await 之前：开启态记账与 `chrome.sidePanel.open` 都在本函数内同步发生，晚一拍 Chrome 就会以
+ * 「需要用户手势」拒绝。打开失败时回滚开启态；返回的 promise 只报告结果（true = 已打开），
+ * 永不 reject，供「打开成功才暂存内容」的调用方使用。
+ */
+function openSidePanel(windowId: number): Promise<boolean> {
+  openPanelWindows.add(windowId);
+  const opened = chrome.sidePanel.open({ windowId }).then(
+    () => true,
+    (err) => {
+      openPanelWindows.delete(windowId);
+      console.warn('[page-actions] sidePanel.open failed:', err);
+      return false;
+    },
+  );
+  return opened;
+}
+
 /** toggle 指定窗口的侧边栏：开着→令其自关；没开→打开。判定与 sidePanel.open 全程
  *  同步，保住内容脚本点击传来的用户手势。 */
 function toggleSidePanel(windowId: number): void {
@@ -79,12 +99,10 @@ function toggleSidePanel(windowId: number): void {
       .sendMessage({ kind: CLOSE_SIDEPANEL_KIND, windowId })
       .catch(() => {});
   } else {
-    openPanelWindows.add(windowId);
-    chrome.sidePanel.open({ windowId }).catch((err) => {
-      openPanelWindows.delete(windowId);
-      console.warn('[page-actions] sidePanel.open failed:', err);
-    });
-    // 打开后对账安全：getContexts 会稳定观测到已打开的面板。
+    void openSidePanel(windowId);
+    // 只在 toggle 判定为「没开」时对账（同 1.8.x）：别的入口（引用 / 继续 / 总结）打开时面板常常
+    // 已经开着，而 getContexts 给侧边栏的 windowId 可能是 -1，对账会把开着的窗口从集合里清掉，
+    // 之后悬浮球就再也关不掉它（面板已挂载，不会再上报 present）。
     void refreshOpenPanels();
   }
 }
@@ -195,11 +213,7 @@ export function setupPageActions(handlers: PageActionHandlers): void {
         const windowId = sender.tab?.windowId;
         if (typeof windowId === 'number' && windowId >= 0) {
           // 同步开面板保住用户手势；随后异步固化会话 + 写 pending（侧边栏监听到即跳转）。
-          openPanelWindows.add(windowId);
-          chrome.sidePanel.open({ windowId }).catch((err) => {
-            openPanelWindows.delete(windowId);
-            console.warn('[page-actions] open for continue failed:', err);
-          });
+          void openSidePanel(windowId);
           void handlers
             .materializeHandoff(
               { actionId: msg.actionId, text: msg.text, result: msg.result },
@@ -217,22 +231,17 @@ export function setupPageActions(handlers: PageActionHandlers): void {
           // 同步开面板保住用户手势（已开着时是空操作；写法同 continue_in_sidepanel）。面板确实
           // 打开了才暂存引用——没打开就不留，免得以后手动打开时冒出一段早先的引用。侧边栏挂载时
           // 会主动来取，已开着的收到通知来取。
-          openPanelWindows.add(windowId);
+          const opened = openSidePanel(windowId);
           const quote: QuoteAttachment = {
             type: 'quote',
             text,
             ...(tab?.url ? { sourceUrl: tab.url } : {}),
             ...(tab?.title ? { sourceTitle: tab.title } : {}),
           };
-          chrome.sidePanel
-            .open({ windowId })
-            .then(
-              () => enqueueQuote(windowId, quote),
-              (err) => {
-                openPanelWindows.delete(windowId);
-                console.warn('[page-actions] open for quote failed:', err);
-              },
-            )
+          void opened
+            .then((ok) => {
+              if (ok) enqueueQuote(windowId, quote);
+            })
             .catch((err) => console.warn('[page-actions] enqueue quote failed:', err));
         }
         break;
@@ -246,13 +255,52 @@ export function setupPageActions(handlers: PageActionHandlers): void {
         if (isExtensionPageSender(sender)) removeConfirmedQuotes(msg.windowId, msg.ids);
         break;
       }
+      // 待发提问同理：内容脚本既读不到页面标题 / URL，也删不掉别人的提问。队列在 session 存储里，
+      // 读取要异步回复（返回 true 保持通道）
+      case 'list_quick_prompts': {
+        if (!isExtensionPageSender(sender)) {
+          sendResponse({ prompts: [] });
+          break;
+        }
+        listQuickPrompts(msg.windowId, msg.instanceId, { peek: msg.peek }).then(sendResponse, (err: unknown) => {
+          console.warn('[page-actions] list quick prompts failed:', err);
+          sendResponse({ prompts: [] });
+        });
+        return true;
+      }
+      case 'pause_quick_prompt': {
+        if (!isExtensionPageSender(sender)) {
+          sendResponse(false);
+          break;
+        }
+        // 回复在写入之后：侧边栏等它回来再继续，下一次读取一定能看到暂停标记
+        markQuickPromptPaused(msg.windowId, msg.id).then(
+          () => sendResponse(true),
+          (err: unknown) => {
+            console.warn('[page-actions] pause quick prompt failed:', err);
+            sendResponse(false);
+          },
+        );
+        return true;
+      }
+      case 'confirm_quick_prompts': {
+        if (isExtensionPageSender(sender)) {
+          void removeConfirmedQuickPrompts(msg.windowId, msg.ids).catch((err: unknown) =>
+            console.warn('[page-actions] confirm quick prompts failed:', err),
+          );
+        }
+        break;
+      }
       case 'present': {
         const tabId = sender.tab?.id;
         if (typeof tabId === 'number') handlers.onContentPresent(tabId);
         break;
       }
     }
-    // 不发送异步响应（list_quotes 已在上面同步 sendResponse）
+    // 其余分支不发送异步响应（list_quotes 已在上面同步 sendResponse）
     return undefined;
   });
 }
+
+// 快捷键 / 右键菜单「总结当前页」（#95）的 background 入口
+export { openSidePanel };

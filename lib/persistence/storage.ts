@@ -561,6 +561,8 @@ export interface PageInteractionSettings {
   ballPages: PageScope;
   /** 划词工具条的页面生效范围。与悬浮球各存一份——两块 UI 的干扰场景不同 */
   toolbarPages: PageScope;
+  /** 快捷键 / 右键菜单「总结当前页」的提示词（#95）；缺省 / 空白 = 当前界面语言的默认提示词 */
+  summaryPrompt?: string;
 }
 
 /** 页面交互设置默认值（新装机 fallback + 旧装机字段回填共用单一真理源）。 */
@@ -620,6 +622,10 @@ export function resolvePageInteractionSettings(
       : {}),
     ballPages: scopeOf('ballPages', legacy?.ballHiddenPages),
     toolbarPages: scopeOf('toolbarPages', legacy?.toolbarHiddenPages),
+    // 原样保留（含空白，设置页即改即存时不跟输入打架）；空白判定留给取用处。非字符串丢弃
+    ...(typeof merged.summaryPrompt === 'string' && merged.summaryPrompt
+      ? { summaryPrompt: merged.summaryPrompt }
+      : {}),
   };
 }
 

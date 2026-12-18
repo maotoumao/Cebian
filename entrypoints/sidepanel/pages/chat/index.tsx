@@ -40,13 +40,17 @@ import { useBackgroundAgent } from '@/hooks/useBackgroundAgent';
 import { useStickToBottom } from '@/hooks/useStickToBottom';
 import { useFileDropZone, type FileDrop } from '@/hooks/useFileDropZone';
 import { useStorageItem } from '@/hooks/useStorageItem';
-import { lastSelectedModel, lastSelectedThinkingLevel as thinkingLevelStorage, providerCredentials, customProviders, type FollowUpDelivery, type ModelIdentity, type ThinkingLevel } from '@/lib/persistence/storage';
-import { hasUsableModel } from '@/lib/providers/usable-models';
+import { lastSelectedModel, lastSelectedThinkingLevel as thinkingLevelStorage, providerCredentials, customProviders, builtinExtraModels, type FollowUpDelivery, type ModelIdentity, type ThinkingLevel } from '@/lib/persistence/storage';
+import { hasUsableModel, isUsableModel } from '@/lib/providers/usable-models';
 import type { Attachment, QuoteAttachment } from '@/lib/agent/attachments';
 import type { SlashPrompt } from '@/lib/ai-config/slash-prompt';
 import type { SessionSnapshot } from '@/lib/ipc/protocol';
 import { t } from '@/lib/i18n';
 import { useIncomingQuotes } from '../../useSidePanelQuotes';
+import { useIncomingQuickPrompts, type QuickPromptDelivery } from '../../useSidePanelQuickPrompts';
+import { planQuickPromptDelivery } from '../../quickPromptDecision';
+import { pauseQuickPrompt } from '@/lib/page-actions/channel';
+import type { PendingQuickPrompt } from '@/lib/page-actions/types';
 
 /**
  * 交互式工具（如 ask_user）被用户取消时，结果的 `details` 带 `cancelled: true`。
@@ -56,6 +60,9 @@ function isCancelledToolResult(tr: ToolResultMessage): boolean {
   const details = tr.details as { cancelled?: unknown } | null | undefined;
   return typeof details === 'object' && details !== null && Boolean(details.cancelled);
 }
+
+/** 「总结当前页」（#95）在没有可用模型时弹的提示：固定 id，发出去后据此收起。 */
+const QUICK_PROMPT_MODEL_TOAST = 'quick-prompt-need-model';
 
 // ─── ChatPage ───
 
@@ -86,13 +93,20 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
   // 即可，不用 useStorageItem 订阅——避免 watch 回调的多余重渲染 + 自写触发的 seed
   // 空跑 + 双切闪烁竞态。代价：另一个窗口在新对话里切模型不会实时同步到本窗口的未
   // 动过新对话（WYSIWYG，反而更可预期），种子仍正确写入不丢。
+  // `newChatSeeded`：本次进入新对话后种子已读完。「总结当前页」（#95）要等它，免得带着上一个
+  // 会话的模型草稿去建新会话。
+  const [newChatSeeded, setNewChatSeeded] = useState(false);
   useEffect(() => {
-    if (!isNewChat) return;
+    if (!isNewChat) {
+      setNewChatSeeded(false);
+      return;
+    }
     let mounted = true;
     Promise.all([lastSelectedModel.getValue(), thinkingLevelStorage.getValue()]).then(([m, l]) => {
       if (!mounted) return;
       setTurnModel(m);
       setTurnThinking(l ?? 'medium');
+      setNewChatSeeded(true);
     });
     return () => { mounted = false; };
   }, [isNewChat]);
@@ -261,6 +275,64 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
     },
     [scrollToBottom, send, turnModel, turnThinking, isNewChat, routeSessionId, activeSessionId],
   );
+
+  // 快捷键 / 右键菜单「总结当前页」（#95）：每条提问都在一个全新的对话里发出，正文只有提示词，
+  // 目标页作为 `page` 附件随消息走。不在新对话就先切过去；要等旧会话退订完（activeSessionId
+  // 归空）、模型种子读完、输入框没在发送，才走与手动发送相同的 handleSend。显式传
+  // expectedSessionId=null：上一条刚发出、会话还没建好时这一条会被挡下（稍后重试），不会被追加
+  // 进上一条的会话。
+  // 没有可用模型时不发、不确认、也不动输入框里的草稿：提示一次去选模型，并让 background 把这条
+  // 标记为已暂停。已暂停的提问（含其他挂载 / 其他实例暂停的）不再触发跳转、不再提示，只在停在
+  // 新对话且模型可用时发出（下面的 quickPromptWake 唤醒）。决策规则见 planQuickPromptDelivery。
+  // `quickPromptNotified` 只是本次挂载内的兜底：暂停消息没送到 background 时也不重复提示。
+  const quickPromptNotified = useRef(new Set<string>());
+  const deliverQuickPrompt = useCallback(async (prompt: PendingQuickPrompt, windowId: number, resuming: boolean): Promise<QuickPromptDelivery> => {
+    const paused = prompt.paused === true || quickPromptNotified.current.has(prompt.id);
+    const ready = isNewChat && activeSessionId === null && newChatSeeded && !composerDispatching;
+    // 与手动发送同一道门禁（ChatInput 的 isUsableModel）：没选模型、或选的已失效（下架 / 凭据被删）
+    // 时发出去只会留下一条报错的会话。直接读存储而不用上面的订阅值——侧边栏刚被快捷键打开时
+    // 订阅还停在空的缺省值上，会把可用的模型误判成不可用。
+    let modelUsable = false;
+    if (ready && turnModel) {
+      const [credsNow, customsNow, extraNow] = await Promise.all([
+        providerCredentials.getValue(),
+        customProviders.getValue(),
+        builtinExtraModels.getValue(),
+      ]);
+      modelUsable = isUsableModel(turnModel, credsNow, customsNow, extraNow);
+    }
+    switch (planQuickPromptDelivery({ paused, resuming, isNewChat, ready, modelUsable })) {
+      case 'go-to-new-chat':
+        navigate('/chat/new');
+        return 'retry';
+      case 'wait':
+        return 'retry';
+      case 'hold':
+        return 'blocked';
+      case 'pause': {
+        quickPromptNotified.current.add(prompt.id);
+        toast.error(turnModel ? t('errors.modelUnavailable') : t('chat.composer.needModel'), {
+          id: QUICK_PROMPT_MODEL_TOAST,
+          action: onOpenSettings ? { label: t('chat.composer.goToSettings'), onClick: onOpenSettings } : undefined,
+        });
+        await pauseQuickPrompt(windowId, prompt.id);
+        return 'blocked';
+      }
+      case 'send': {
+        const page: Attachment = { type: 'page', tabId: prompt.tabId, url: prompt.url, title: prompt.title };
+        const result = await handleSend(prompt.text, [page], null, undefined, undefined);
+        if (result.status !== 'dispatched') return 'retry';
+        // 选好模型、暂停的提问发出去了，「请先选模型」的提示就过时了
+        toast.dismiss(QUICK_PROMPT_MODEL_TOAST);
+        return 'sent';
+      }
+    }
+  }, [isNewChat, navigate, activeSessionId, newChatSeeded, composerDispatching, turnModel, handleSend, onOpenSettings]);
+  // 暂停中的提问只在「停在新对话、且它的模型变得可用」时再试：选了模型、或在设置里补好了凭据。
+  // 用户此时若点进了一个模型可用的旧会话，不能因此被拽回新对话去发早先的总结——等他回到新对话
+  // （或下一次触发）再投递。
+  const quickPromptWake = isNewChat && !!turnModel && isUsableModel(turnModel, creds, customs, extraModels);
+  useIncomingQuickPrompts(deliverQuickPrompt, quickPromptWake);
 
   // 重试同样携带本轮选中的模型 / 思考档，支持「换个模型再重试」。`entryId` 指定
   // 要重试的那一轮的 user 消息（历史任意轮）；缺省 = 最后一轮。

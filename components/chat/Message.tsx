@@ -7,6 +7,7 @@ import { CopyButton } from '@/components/common/CopyButton';
 import { MarkdownRenderer } from '@/components/common/MarkdownRenderer';
 import { MessageMetaRow, type MessageMetaProps } from '@/components/chat/MessageMetaRow';
 import { QuoteBlock } from '@/components/chat/QuoteBlock';
+import { PageSourceChip } from '@/components/chat/PageSourceChip';
 import { extractUserText, extractUserAttachments, extractSlashPrompt } from '@/lib/agent/message-helpers';
 import { showDialog } from '@/lib/ui/dialog';
 import { RECORDING_MIME } from '@/lib/agent/attachments';
@@ -102,7 +103,7 @@ export function UserMessageBubble({
   const text = msg ? extractUserText(msg) : null;
   const slashPrompt = useMemo(() => msg ? extractSlashPrompt(msg) : null, [msg]);
   const attachments = useMemo(() => msg ? extractUserAttachments(msg) : null, [msg]);
-  const hasAttachments = attachments && (attachments.images.length > 0 || attachments.elements.length > 0 || attachments.files.length > 0 || attachments.recordings.length > 0);
+  const hasAttachments = attachments && (attachments.images.length > 0 || attachments.elements.length > 0 || attachments.files.length > 0 || attachments.recordings.length > 0 || attachments.pages.length > 0);
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -197,6 +198,9 @@ export function UserMessageBubble({
 
       {hasAttachments && (
         <div className="flex gap-1.5 flex-wrap items-center justify-end mt-1.5 px-1">
+          {attachments.pages.map((p, i) => (
+            <PageSourceChip key={`page-${i}`} tabId={p.tabId} url={p.url} title={p.title} />
+          ))}
           {attachments.images.map((img, i) => (
             <Badge
               key={`img-${i}`}

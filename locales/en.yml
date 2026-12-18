@@ -6,6 +6,7 @@
 extName: "Cebian · Open-Source AI Side Panel Agent"
 extDescription: "Side panel AI agent. BYO key (OpenAI/Anthropic/Google), no account. Element picker, MCP tools, skills. AGPL-3.0, local-first."
 actionTitle: "Open Cebian sidebar"
+commandSummarizePage: "Summarize the current page in a new chat"
 
 # ─── Common (reused across the UI) ───
 common:
@@ -140,6 +141,9 @@ pageActions:
     # $1 = the error thrown by the script
     transformFailed: "Post-process script failed, showing the original output — $1"
     empty: "No output."
+  summarizePage:
+    menuTitle: "Summarize this page with Cebian"
+    defaultPrompt: "Read the current page and summarize its key points concisely."
 
 # ─── Settings hub ───
 settings:
@@ -259,6 +263,14 @@ settings:
       hint: "The model and thinking level used by toolbar actions. A fast, low-cost model is usually enough. The model defaults to the conversation model, and no thinking level is set by default. Each action can override both."
       followMain: "Same as conversation model"
       thinkingUnset: "Not set (default)"
+    shortcut:
+      title: "Summarize page shortcut"
+      hint: "Press the shortcut, or right-click a page and choose “Summarize this page with Cebian”, to open the sidebar and summarize the page in a new chat."
+      binding: "Shortcut"
+      unset: "Not set"
+      change: "Change shortcut"
+      prompt: "Prompt"
+      promptHint: "Sent as the first message of the new chat, with the summarized page attached as a source tag. Leave empty to use the default prompt."
   appearance:
     title: "Appearance"
     language:
@@ -718,6 +730,8 @@ chat:
     recordingHarFailed: "HAR not saved"
     recordingHarDownload: "Download HAR (full network log)"
     recordingHarOpen: "Open HAR (full network log)"
+    # Source chip on a "Summarize this page" message (#95); $1 = page title or domain
+    goToPage: "Go to page: $1"
   recorder:
     start: "Start recording"
     stop: "Stop recording (will attach to next message)"
@@ -1169,6 +1183,7 @@ errors:
   compactionFailed: "Could not compact the context. The conversation is unchanged. Try again later."
   pageActionGone: "This action no longer exists."
   pageActionSaveFailed: "Could not save the action."
+  summaryPromptSaveFailed: "Could not save the summary prompt. Try again."
   extraModelsSaveFailed: "Couldn't save extra models. Please try again."
   compactionSettingsSaveFailed: "Could not save the compaction settings. Try again."
   followUpSettingSaveFailed: "Could not save the \"Sending while a task runs\" setting. Try again."

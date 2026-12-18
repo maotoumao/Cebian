@@ -7,13 +7,16 @@ import {
   PAGE_ACTION_PORT,
   isCloseSidePanelMessage,
   isPageActionStreamMessage,
+  isQuickPromptListing,
   isPendingQuoteList,
+  isQuickPromptsPendingMessage,
   isQuotesPendingMessage,
   isSuppressMessage,
   type PageActionId,
   type PageActionOutcome,
   type PageActionMessage,
   type PageActionRequest,
+  type QuickPromptListing,
   type PendingQuote,
 } from './types';
 import { MAX_QUOTE_CHARS } from '@/lib/agent/attachments';
@@ -94,6 +97,67 @@ function subscribeQuotesPending(selfWindowId: number, onPending: () => void): ()
   return () => browser.runtime.onMessage.removeListener(listener);
 }
 
+/**
+ * 侧边栏：读取 background 为本窗口暂存的待发提问（#95，不删）。`instanceId` 是本侧边栏实例的 id：
+ * 默认把读到的提问短时占用给它（要发送的聊天页用）；`peek` 为 true 时只看不占，但仍据此认出自己的
+ * 占用（应用级判断要不要回到聊天用）。
+ * 实例 id 由调用方传入：本模块也被内容脚本导入，不能在这里引 instance-id（它在模块加载时调
+ * `crypto.randomUUID`，http 页面上的内容脚本没有这个 API）。
+ * 响应里的 `recheckInMs`：还有提问被别的实例占着，多久后占用到期、该再来查一次。
+ * background 不在 / 响应不合法时返回空列表。
+ */
+async function listPendingQuickPrompts(
+  windowId: number,
+  instanceId: string,
+  { peek = false }: { peek?: boolean } = {},
+): Promise<QuickPromptListing> {
+  try {
+    const res: unknown = await browser.runtime.sendMessage({
+      kind: PAGE_ACTION_KIND,
+      type: 'list_quick_prompts',
+      windowId,
+      instanceId,
+      ...(peek ? { peek: true } : {}),
+    } satisfies PageActionMessage);
+    return isQuickPromptListing(res) ? res : { prompts: [] };
+  } catch {
+    return { prompts: [] };
+  }
+}
+
+/**
+ * 侧边栏：没有可用模型、发不出这条提问时，让 background 把它标记为已暂停。等写入完成才 resolve，
+ * 之后的读取一定带着暂停标记；失败（background 不在等）resolve false。
+ */
+async function pauseQuickPrompt(windowId: number, id: string): Promise<boolean> {
+  try {
+    return (
+      (await browser.runtime.sendMessage({
+        kind: PAGE_ACTION_KIND,
+        type: 'pause_quick_prompt',
+        windowId,
+        id,
+      } satisfies PageActionMessage)) === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** 侧边栏：确认这几条提问已经发出，background 随即删掉它们。 */
+function confirmQuickPrompts(windowId: number, ids: string[]): void {
+  post({ kind: PAGE_ACTION_KIND, type: 'confirm_quick_prompts', windowId, ids });
+}
+
+/** 侧边栏：订阅「本窗口有待发提问」（仅命中自身 windowId 时回调）。返回退订函数。 */
+function subscribeQuickPromptsPending(selfWindowId: number, onPending: () => void): () => void {
+  const listener = (m: unknown): void => {
+    if (isQuickPromptsPendingMessage(m) && m.windowId === selfWindowId) onPending();
+  };
+  browser.runtime.onMessage.addListener(listener);
+  return () => browser.runtime.onMessage.removeListener(listener);
+}
+
 /** 内容脚本：订阅 background 的「抑制 UI」开关（录制进行中）。返回退订函数。 */
 export function subscribeSuppress(cb: (on: boolean) => void): () => void {
   const listener = (m: unknown): void => {
@@ -168,3 +232,6 @@ export function runPageAction(
 
 // 引用提问（#70）：内容脚本送引用、侧边栏读取 / 确认 / 订阅
 export { confirmQuotes, listPendingQuotes, quoteToSidePanel, subscribeQuotesPending };
+
+// 快捷键 / 右键菜单「总结当前页」（#95）：侧边栏读取 / 确认 / 订阅待发提问
+export { confirmQuickPrompts, listPendingQuickPrompts, pauseQuickPrompt, subscribeQuickPromptsPending };

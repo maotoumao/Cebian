@@ -67,7 +67,7 @@ agent       # agent-runtime user-facing strings
 pageActions # in-page injected UI (floating ball, selection toolbar)
 
 # Flat top-level keys (manifest exception, see "Manifest localization"):
-# extName, extDescription, actionTitle
+# extName, extDescription, actionTitle, commandSummarizePage
 ```
 
 ### Key syntax
@@ -199,8 +199,9 @@ manifest: {
 ```
 
 The allow-list of flat top-level keys is fixed:
-`extName`, `extDescription`, `actionTitle`. Adding a new flat key
-requires updating this skill.
+`extName`, `extDescription`, `actionTitle`, `commandSummarizePage`
+(the `summarize-page` keyboard command description). Adding a new flat key
+requires updating this skill and `scripts/lint-i18n.mjs`.
 
 ## Runtime language switching
 

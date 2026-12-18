@@ -99,7 +99,7 @@ The current concept/capability folders and their boundaries:
 | `ui/` | needs `document` / React / toast (dialog, clipboard) | background must NOT import |
 | `content/` | file-format helpers (mime, frontmatter, pdf-loader) | pure |
 | `i18n/` | 界面语言：`t`、语言偏好运行时与覆盖字典（`index.ts`），纯格式化 / 语言清单（`format.ts` / `locales.ts`）；扩展页、内容脚本、background 共用 | sandbox / offscreen 不得导入 `@/lib/i18n`（index 依赖 chrome.storage / chrome.i18n / fetch）；`format.ts` / `locales.ts` 为纯模块 |
-| `page-actions/` | 悬浮球 / 划词工具条的动作配置与消息契约（内容脚本 + 侧边栏 + background 共用） | — |
+| `page-actions/` | 悬浮球 / 划词工具条、快捷键 / 右键菜单一键总结的动作配置与消息契约（内容脚本 + 侧边栏 + background 共用） | — |
 | `search/` | 联网搜索引擎配置与抽取契约（`web_search` 工具与设置页共用；默认引擎脚本随概念走） | — |
 | `ai-config/` `backup/` `mcp/` `recorder/` `tools/` | established domains | — |
 | `shims/` | third-party patches (not our concept) | — |

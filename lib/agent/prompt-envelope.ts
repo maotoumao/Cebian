@@ -11,7 +11,7 @@
  * （lib/ai-config/template.ts）。两份清单必然漂移，只能有一份。
  *
  * 产出信封各块的地方分散在四处：`prompt-composer.ts`（reminder-instructions /
- * context / user-request）、`lib/agent/attachments.ts`（attachments）、
+ * context / user-request）、`lib/agent/attachments.ts`（attachments，含其中的 target-page）、
  * `lib/memory/index-scan.ts`（memories / user_profile）、
  * `lib/ai-config/slash-prompt.ts`（slash-prompt）。
  *
@@ -19,6 +19,8 @@
  * 剥离的目标是「能被模型当作可信区块的东西」，内层标签失去外层包裹就不成区块，
  * 而外层已在此堵死；反过来 `<file>` 这类词在正常网页标题里会出现，剥了会误伤。
  * 同理不收 `<summary>`（压缩摘要的包裹）——它是合法 HTML 元素，误伤率高。
+ * 唯一的例外是 `<target-page>`：它虽在 attachments 块内，但模型据它决定操作哪个标签页，
+ * 单独一条伪造的记录就有实际后果，所以也照外层信封剥。
  */
 
 export const ENVELOPE_TAGS = [
@@ -29,6 +31,9 @@ export const ENVELOPE_TAGS = [
   'user_profile',
   'slash-prompt',
   'user-request',
+  // 「总结当前页」（#95）的目标页记录（在 attachments 块里）：模型据它判断「这个页面」指哪个
+  // tab，页面标题 / 选中文字里伪造一条就能把总结引到别的标签页上，所以虽在块内也照外层信封剥
+  'target-page',
 ] as const;
 
 // `String.replace` 每次调用前会把 /g 正则的 lastIndex 归零，故模块级共用这一个实例安全。
@@ -61,7 +66,7 @@ export function stripEnvelopeTags(s: string): string {
 
 /**
  * 信封开头的 reminder 块（目前是空占位）。拼装（prompt-composer）与界面解析引用
- * （message-helpers 的 extractQuotes：附件块必须紧跟在它后面）共用这一份，免得两边漂移。
+ * （message-helpers 的 extractLeadingRecords：附件块必须紧跟在它后面）共用这一份，免得两边漂移。
  */
 export const REMINDER_INSTRUCTIONS_BLOCK = '<reminder-instructions>\n</reminder-instructions>';
 

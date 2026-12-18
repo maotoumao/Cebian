@@ -89,7 +89,7 @@ async function composeUserMessage(
   parts.push(REMINDER_INSTRUCTIONS_BLOCK);
 
   // ② Attachments (elements + files; images go via multimodal content blocks)
-  // 附件块必须紧跟在 ① 之后：界面显示引用时只认这个位置（message-helpers 的 extractQuotes），
+  // 附件块必须紧跟在 ① 之后：界面显示引用时只认这个位置（message-helpers 的 extractLeadingRecords），
   // 在两者之间插块的话引用会全部不显示。
   const attachmentBlock = buildTextPrefix(attachments);
   if (attachmentBlock) parts.push(attachmentBlock);
