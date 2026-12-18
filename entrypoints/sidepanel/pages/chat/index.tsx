@@ -6,6 +6,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { ChatInput, type ChatInputHandle } from '@/components/chat/ChatInput';
 import { WelcomeScreen } from '@/components/chat/WelcomeScreen';
 import { ChatScrollControls } from '@/components/chat/ChatScrollControls';
+import { ChatSelectionToolbar } from '@/components/chat/ChatSelectionToolbar';
 import {
   UserMessageBubble,
   AgentMessage,
@@ -143,11 +144,23 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
   }, []);
   const fileDrop = useFileDropZone({ enabled: !composerDispatching, onDrop: handleFileDrop });
 
-  // 划词「引用提问」（#70）送来的网页引用：交给输入框，用户在下面写问题
+  // 划词「引用提问」（#70）送来的网页引用：交给输入框，用户在下面写问题。输入框处理过（哪怕
+  // 全是重复）就算收下，让 background 删掉；正忙时不算，稍后再送
   const handleIncomingQuotes = useCallback((quotes: QuoteAttachment[]) => {
-    return inputRef.current?.addQuotes(quotes) ?? false;
+    return inputRef.current?.addQuotes(quotes).status === 'handled';
   }, []);
   useIncomingQuotes(handleIncomingQuotes);
+
+  // 对话内划词「引用」（#103）：确实加进输入框才返回 true（工具条随后清掉选区）；正忙、重复、
+  // 名额已满时保留选区，让用户稍后再点（重复 / 满额的提示由输入框给）
+  const handleConversationQuote = useCallback((text: string) => {
+    const result = inputRef.current?.addQuotes([{ type: 'quote', text, origin: 'conversation' }]);
+    if (result?.status !== 'handled') {
+      toast.info(t('chat.selection.quoteBusy'));
+      return false;
+    }
+    return result.added > 0;
+  }, []);
 
   // ─── Agent port (all agent/session logic via background) ───
   const {
@@ -761,6 +774,8 @@ export function ChatPage({ onOpenSettings, onTitleChange }: { onOpenSettings?: (
           getViewport={getViewport}
           scrollToElement={scrollToElement}
         />
+
+        <ChatSelectionToolbar getContainer={getViewport} onQuote={handleConversationQuote} />
       </div>
 
       <ChatInput

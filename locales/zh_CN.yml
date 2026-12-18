@@ -756,6 +756,13 @@ chat:
     recordingHarOpen: "打开 HAR（完整网络记录）"
     # 「总结当前页」消息上的来源标签（#95）；$1 = 页面标题或域名
     goToPage: "前往页面：$1"
+    # 对话内划词引用（#103）的来源说明行
+    fromConversation: "来自对话"
+  # 在对话消息里划词时浮出的工具条（#103）
+  selection:
+    toolbar: "选中文字操作"
+    quote: "引用"
+    quoteBusy: "输入框正忙，请稍后再引用"
   recorder:
     start: "开始录制"
     stop: "停止录制（会随下一条消息发送）"

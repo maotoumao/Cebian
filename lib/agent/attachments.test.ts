@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { MAX_IMAGE_SIZE, MAX_TEXT_FILE_SIZE, planFileIntake } from '@/lib/agent/attachments';
+import { MAX_IMAGE_SIZE, MAX_TEXT_FILE_SIZE, isSameQuote, planFileIntake } from '@/lib/agent/attachments';
 
 /** 造一个指定体积的 File；内容无关紧要，只看 name / type / size。 */
 function makeFile(name: string, type: string, size = 10): File {
@@ -74,5 +74,26 @@ describe('planFileIntake', () => {
   it('文本按扩展名判定，与 MIME 无关', () => {
     const plan = planFileIntake([makeFile('notes.TXT', '')], { remaining: 10, supportsImage: true });
     expect(plan.accepted.map((a) => a.kind)).toEqual(['text']);
+  });
+});
+
+describe('isSameQuote', () => {
+  it('同一网页的同一段文字算同一条', () => {
+    expect(isSameQuote({ type: 'quote', text: 'a', sourceUrl: 'u', sourceTitle: 'T1' }, { type: 'quote', text: 'a', sourceUrl: 'u', sourceTitle: 'T2' })).toBe(true);
+  });
+
+  it('正文或网址不同不算同一条', () => {
+    expect(isSameQuote({ type: 'quote', text: 'a', sourceUrl: 'u' }, { type: 'quote', text: 'b', sourceUrl: 'u' })).toBe(false);
+    expect(isSameQuote({ type: 'quote', text: 'a', sourceUrl: 'u' }, { type: 'quote', text: 'a', sourceUrl: 'v' })).toBe(false);
+  });
+
+  it('对话内引用（#103）与没有网址的网页引用即使正文相同也不算同一条', () => {
+    expect(isSameQuote({ type: 'quote', text: 'a', origin: 'conversation' }, { type: 'quote', text: 'a' })).toBe(false);
+    expect(isSameQuote({ type: 'quote', text: 'a', origin: 'conversation' }, { type: 'quote', text: 'a', origin: 'conversation' })).toBe(true);
+  });
+
+  it('非引用附件一律不相同', () => {
+    const img = { type: 'image', source: 'upload', data: 'x', mimeType: 'image/png' } as const;
+    expect(isSameQuote(img, img)).toBe(false);
   });
 });

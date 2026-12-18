@@ -198,10 +198,10 @@ export function UserMessageBubble({
         // max-w-full：引用的来源行不换行、长 URL 不降低最小宽度，没有上限时 w-fit 会撑破外层
         <div className="bg-card border border-border px-4 py-3 rounded-2xl w-fit max-w-full ml-auto flex flex-col gap-2">
           {/*
-            * 网页引用（#70）在气泡内、问题上方，与输入框里的结构一致
+            * 引用（网页 #70 / 对话内 #103）在气泡内、问题上方，与输入框里的结构一致
             */}
           {quotes.map((q, i) => (
-            <QuoteBlock key={`quote-${i}`} text={q.text} sourceUrl={q.sourceUrl} sourceTitle={q.sourceTitle} />
+            <QuoteBlock key={`quote-${i}`} text={q.text} sourceUrl={q.sourceUrl} sourceTitle={q.sourceTitle} origin={q.origin} />
           ))}
           {hasText && (
             // data-message-text：消息正文（历史搜索跳转后只在这里高亮命中词，见 hooks/useMessageFocus.ts）

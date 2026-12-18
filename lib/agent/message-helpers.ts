@@ -26,7 +26,7 @@ export interface ParsedUserAttachments {
   recordings: ParsedRecording[];
 }
 
-/** 用户消息里一段 `<quote>` 引用（#70），字段同 QuoteAttachment。 */
+/** 用户消息里一段 `<quote>` 引用（#70 / #103），字段同 QuoteAttachment。 */
 type ParsedQuote = Omit<QuoteAttachment, 'type'>;
 
 /** 用户消息里一条 `<target-page>`（#95），字段同 PageAttachment。 */
@@ -225,6 +225,8 @@ function extractLeadingRecords(msg: Message): { quotes: ParsedQuote[]; pages: Pa
       text: unescapeXml(m[2]),
       ...(sourceUrl ? { sourceUrl } : {}),
       ...(sourceTitle ? { sourceTitle } : {}),
+      // 只认这一个取值；没有该属性（网页引用、#103 之前的旧消息）或取值不认识都按网页引用处理
+      ...(attrs.get('origin') === 'conversation' ? { origin: 'conversation' as const } : {}),
     });
     pos = next;
   }

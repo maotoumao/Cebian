@@ -756,6 +756,13 @@ chat:
     recordingHarOpen: "開啟 HAR（完整網路記錄）"
     # 「總結目前頁面」訊息上的來源標籤（#95）；$1 = 頁面標題或網域
     goToPage: "前往頁面：$1"
+    # 對話內劃詞引用（#103）的來源說明行
+    fromConversation: "來自對話"
+  # 在對話訊息裡劃詞時浮出的工具列（#103）
+  selection:
+    toolbar: "選取文字操作"
+    quote: "引用"
+    quoteBusy: "輸入框正忙，請稍後再引用"
   recorder:
     start: "開始錄製"
     stop: "停止錄製（會隨下一條訊息發送）"
