@@ -4,8 +4,8 @@ name: Publish to Stores
 # Chrome Web Store、Edge Add-ons 与 Firefox Add-ons。复用该 Release 上已验证的 zip 资产,
 # 绝不重新构建,确保上架的字节与你 smoke-test 过的完全一致。
 #
-# 也支持手动触发(workflow_dispatch):指定一个已发布的 tag 重新推商店,用于
-# token 失效修复后重推、或某个商店单独补推等场景。手动触发同样要过审批门。
+# 也支持手动触发(workflow_dispatch)与被其他工作流复用(workflow_call):指定一个已发布的
+# tag 推商店,用于一键发版串联、token 失效修复后重推、或某个商店单独补推等场景。同样要过审批门。
 # 通过 target 参数可选择单独推一个商店,或同时推全部商店(默认)。
 #
 # 安全设计:
@@ -13,7 +13,7 @@ name: Publish to Stores
 #   - 三个发布 job 共用 store-publish 环境(审批门 + 环境级密钥),
 #     一次审批同时放行全部商店;未审批前 job 拿不到任何商店密钥。
 #   - 顶层权限收到最小(contents: read,仅够下载 Release 资产)。
-#   - 统一跳过 pre-release:无论自动还是手动触发,预发布都不提交商店。
+#   - 统一跳过 pre-release:无论自动、手动还是复用触发,预发布都不提交商店。
 on:
   release:
     types: [published]
@@ -33,6 +33,17 @@ on:
           - chrome
           - edge
           - firefox
+  workflow_call:
+    inputs:
+      tag:
+        description: '已发布的 Release tag(例 v1.3.2),从其资产取对应 zip 推商店'
+        required: true
+        type: string
+      target:
+        description: '目标商店:all = 全部,或仅 chrome、edge、firefox'
+        required: false
+        default: all
+        type: string
 
 permissions:
   contents: read
@@ -47,12 +58,24 @@ jobs:
       - name: Validate release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 手动触发用输入的 tag;release 触发用事件里的 tag
-          TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+          # 手动/复用触发用 inputs.tag;release 触发用事件里的 tag
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          TARGET: ${{ inputs.target || 'all' }}
+          EVENT_NAME: ${{ github.event_name }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # 统一跳过预发布:手动触发时也校验该 tag 是否为预发布(release 触发已由 job-level if 跳过)
+          # workflow_call 的 target 为 string,校验取值防止拼写错误静默空跑
+          if [ "$EVENT_NAME" != "release" ]; then
+            case "$TARGET" in
+              all|chrome|edge|firefox) ;;
+              *)
+                echo "::error::无效的 target 参数: '$TARGET'(仅支持 all、chrome、edge、firefox)。"
+                exit 1
+                ;;
+            esac
+          fi
+          # 统一跳过预发布:手动/复用触发时也校验该 tag 是否为预发布(release 触发已由 job-level if 跳过)
           isPre=$(gh release view "$TAG" --repo "$REPO" --json isPrerelease -q .isPrerelease)
           if [ "$isPre" = "true" ]; then
             echo "::error::$TAG 是预发布(prerelease),不提交商店。"
@@ -60,10 +83,10 @@ jobs:
           fi
 
       - name: Download chrome zip asset
-        if: ${{ github.event_name == 'release' || github.event.inputs.target == 'all' || github.event.inputs.target == 'chrome' || github.event.inputs.target == 'edge' }}
+        if: ${{ github.event_name == 'release' || (inputs.target || 'all') == 'all' || inputs.target == 'chrome' || inputs.target == 'edge' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -81,10 +104,10 @@ jobs:
           ls -la dist
 
       - name: Download Firefox zip asset
-        if: ${{ github.event_name == 'release' || github.event.inputs.target == 'all' || github.event.inputs.target == 'firefox' }}
+        if: ${{ github.event_name == 'release' || (inputs.target || 'all') == 'all' || inputs.target == 'firefox' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -100,7 +123,7 @@ jobs:
           ls -la dist
 
       - name: Upload chrome zip for store jobs
-        if: ${{ github.event_name == 'release' || github.event.inputs.target == 'all' || github.event.inputs.target == 'chrome' || github.event.inputs.target == 'edge' }}
+        if: ${{ github.event_name == 'release' || (inputs.target || 'all') == 'all' || inputs.target == 'chrome' || inputs.target == 'edge' }}
         uses: actions/upload-artifact@v5
         with:
           name: store-chrome-zip
@@ -109,7 +132,7 @@ jobs:
           retention-days: 7
 
       - name: Upload Firefox zip for store job
-        if: ${{ github.event_name == 'release' || github.event.inputs.target == 'all' || github.event.inputs.target == 'firefox' }}
+        if: ${{ github.event_name == 'release' || (inputs.target || 'all') == 'all' || inputs.target == 'firefox' }}
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
           name: store-firefox-zip
@@ -121,8 +144,8 @@ jobs:
     name: Publish to Chrome Web Store
     runs-on: ubuntu-latest
     needs: fetch
-    # release 触发始终发布;手动触发仅当 target 为 chrome 或 all 时发布
-    if: ${{ github.event_name == 'release' || github.event.inputs.target == 'all' || github.event.inputs.target == 'chrome' }}
+    # release 触发始终发布;手动/复用触发仅当 target 为 chrome 或 all 时发布
+    if: ${{ github.event_name == 'release' || (inputs.target || 'all') == 'all' || inputs.target == 'chrome' }}
     environment: store-publish # 审批门 + 三个商店共用的环境级密钥
     env:
       CHROME_API_VERSION: v2
@@ -171,8 +194,8 @@ jobs:
     name: Publish to Edge Add-ons
     runs-on: ubuntu-latest
     needs: fetch
-    # release 触发始终发布;手动触发仅当 target 为 edge 或 all 时发布
-    if: ${{ github.event_name == 'release' || github.event.inputs.target == 'all' || github.event.inputs.target == 'edge' }}
+    # release 触发始终发布;手动/复用触发仅当 target 为 edge 或 all 时发布
+    if: ${{ github.event_name == 'release' || (inputs.target || 'all') == 'all' || inputs.target == 'edge' }}
     environment: store-publish # 审批门 + 三个商店共用的环境级密钥
     steps:
       # actions/checkout v5
@@ -217,8 +240,8 @@ jobs:
     name: Publish to Firefox Add-ons
     runs-on: ubuntu-latest
     needs: fetch
-    # release 触发始终发布;手动触发仅当 target 为 firefox 或 all 时发布
-    if: ${{ github.event_name == 'release' || github.event.inputs.target == 'all' || github.event.inputs.target == 'firefox' }}
+    # release 触发始终发布;手动/复用触发仅当 target 为 firefox 或 all 时发布
+    if: ${{ github.event_name == 'release' || (inputs.target || 'all') == 'all' || inputs.target == 'firefox' }}
     environment: store-publish # 审批门 + 三个商店共用的环境级密钥
     env:
       FIREFOX_CHANNEL: listed

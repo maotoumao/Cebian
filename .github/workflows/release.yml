@@ -1,0 +1,305 @@
+name: Release
+
+# 一键发版工作流:输入目标版本号后自动完成
+#   1. 校验版本号与 CHANGELOG.md 的 [Unreleased] 非空
+#   2. 更新 package.json 版本号并收口 CHANGELOG.md
+#   3. 运行 pnpm check、构建 Chrome / Firefox 扩展(含混淆扫描)并打包全部 zip
+#   4. 全部通过后才提交并推送到 master(构建或校验失败不会污染主分支)
+#   5. 创建 GitHub Release 并上传全部资产
+#   6. 默认串联 store-publish.yml 提交三家应用商店(仍需在 store-publish 环境审批门确认)
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '目标版本号(例 1.8.5,支持带 v 前缀)'
+        required: true
+        type: string
+      name:
+        description: 'GitHub Release 标题(留空默认 v<version>)'
+        required: false
+        type: string
+      prerelease:
+        description: '标记为预发布(pre-release,不会提交应用商店)'
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: '创建为草稿 Release(不会提交应用商店)'
+        required: false
+        default: false
+        type: boolean
+      publish_stores:
+        description: '发布 GitHub Release 后同步提交到应用商店(默认开启,仍需过审批门)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare, check & build release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+      tag: ${{ steps.validate.outputs.tag }}
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Verify branch
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/master" ]; then
+            echo "::error::Release workflow 必须在 master 分支运行(当前: ${GITHUB_REF})。"
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Validate version and tag
+        id: validate
+        env:
+          RAW_VERSION: ${{ inputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # 去掉首尾空白与可选的 v 前缀(不用 xargs,避免引号/反斜杠解析副作用)
+          trimmed="$(printf '%s' "$RAW_VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          version="${trimmed#v}"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::无效的语义化版本号: '$RAW_VERSION'(期望如 1.8.5 或 v1.8.5,不支持 +build 元数据)。"
+            exit 1
+          fi
+          if printf '%s' "$version" | grep -q '-' && [ "$PRERELEASE" != "true" ]; then
+            echo "::error::版本号 ${version} 包含预发布标识,请勾选 prerelease 后再触发发版。"
+            exit 1
+          fi
+          tag="v${version}"
+
+          if [ -n "$(git ls-remote --tags origin "refs/tags/${tag}")" ]; then
+            echo "::error::远端已存在 tag ${tag},请勿重复发版。"
+            exit 1
+          fi
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            echo "::error::GitHub Release ${tag} 已存在,请勿重复发版。"
+            exit 1
+          fi
+
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Validated release target: ${tag} (version ${version})"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Update package.json and CHANGELOG.md
+        env:
+          VERSION: ${{ steps.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+
+          const version = process.env.VERSION;
+          if (!version) {
+            throw new Error('Missing VERSION env');
+          }
+
+          // 1. 更新 package.json 版本号(保留原有缩进与换行格式)
+          const pkgPath = 'package.json';
+          const pkgRaw = fs.readFileSync(pkgPath, 'utf8');
+          const pkg = JSON.parse(pkgRaw);
+          if (pkg.version === version) {
+            throw new Error(`package.json 版本号已经是 ${version}`);
+          }
+          const updatedPkg = pkgRaw.replace(
+            /^(\s*"version"\s*:\s*)"[^"]*"/m,
+            (_, prefix) => `${prefix}"${version}"`,
+          );
+          if (updatedPkg === pkgRaw || JSON.parse(updatedPkg).version !== version) {
+            throw new Error('未能更新 package.json 中的顶层 version 字段');
+          }
+
+          // 2. 收口 CHANGELOG.md 的 ## [Unreleased]
+          const clPath = 'CHANGELOG.md';
+          const clRaw = fs.readFileSync(clPath, 'utf8');
+          const eol = clRaw.includes('\r\n') ? '\r\n' : '\n';
+          const lines = clRaw.split(/\r?\n/);
+
+          const versionPrefix = `## ${version}`;
+          if (lines.some((line) => line === versionPrefix || line.startsWith(`${versionPrefix} `))) {
+            throw new Error(`CHANGELOG.md 中已存在 ${versionPrefix} 版本节`);
+          }
+
+          const unreleasedIdx = lines.findIndex((line) => line.trim() === '## [Unreleased]');
+          if (unreleasedIdx === -1) {
+            throw new Error('CHANGELOG.md 中未找到 ## [Unreleased] 标题');
+          }
+
+          let nextHeadingIdx = lines.length;
+          for (let i = unreleasedIdx + 1; i < lines.length; i++) {
+            if (lines[i].startsWith('## ')) {
+              nextHeadingIdx = i;
+              break;
+            }
+          }
+
+          const unreleasedBody = lines.slice(unreleasedIdx + 1, nextHeadingIdx).join('\n').trim();
+          if (!unreleasedBody) {
+            throw new Error('CHANGELOG.md 的 ## [Unreleased] 为空,请先补充本次发版的更新日志再触发发版');
+          }
+
+          // 按北京时间(Asia/Shanghai)生成 YYYY-MM-DD 发版日期
+          const releaseDate = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Shanghai',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+          }).format(new Date());
+
+          lines.splice(unreleasedIdx + 1, 0, '', `## ${version} - ${releaseDate}`);
+
+          fs.writeFileSync(pkgPath, updatedPkg, 'utf8');
+          fs.writeFileSync(clPath, lines.join(eol), 'utf8');
+          console.log(`Updated package.json (${pkg.version} -> ${version}) and cut over CHANGELOG.md (${releaseDate}).`);
+          EOF
+          git diff --stat
+
+      - name: Install dependencies
+        env:
+          # 跳过 simple-git-hooks 安装,避免下方 git commit 重复跑一遍 pnpm check
+          SKIP_INSTALL_SIMPLE_GIT_HOOKS: '1'
+        run: pnpm install --frozen-lockfile
+
+      - name: Run repository checks
+        run: pnpm check
+
+      - name: Build and package extensions
+        env:
+          VERSION: ${{ steps.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          pnpm build
+          (cd .output/chrome-mv3 && zip -r "$GITHUB_WORKSPACE/dist/cebian-${VERSION}-chrome.zip" .)
+          pnpm build:firefox
+          (cd .output/firefox-mv2 && zip -r "$GITHUB_WORKSPACE/dist/cebian-${VERSION}-firefox.zip" .)
+          ls -la dist
+
+      - name: Package skills
+        run: |
+          set -euo pipefail
+          mkdir -p dist/skills
+          shopt -s nullglob
+          for dir in skills/*/; do
+            name="$(basename "$dir")"
+            (cd "$dir" && zip -r "$GITHUB_WORKSPACE/dist/skills/${name}.zip" .)
+          done
+          ls -la dist/skills
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v5
+        with:
+          name: release-assets
+          path: |
+            dist/cebian-*-chrome.zip
+            dist/cebian-*-firefox.zip
+            dist/skills/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Commit and push release preparation
+        id: commit
+        env:
+          TAG: ${{ steps.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json CHANGELOG.md
+          git commit -m "chore: release ${TAG}"
+          git push origin HEAD:master
+          sha="$(git rev-parse HEAD)"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "Pushed release commit ${sha} for ${TAG}"
+
+  github-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: prepare
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v5
+        with:
+          name: release-assets
+          path: dist
+
+      - name: Extract release notes from CHANGELOG
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes=$(awk -v heading="## ${VERSION}" '
+            ($0 == heading || index($0, heading " ") == 1) { capture = 1; next }
+            capture && /^## / { exit }
+            capture { print }
+          ' CHANGELOG.md | sed '/./,$!d' | sed -e :a -e '/^\n*$/{$d;N;ba}')
+          if [ -z "$notes" ]; then
+            echo "::error::未能从 CHANGELOG.md 提取版本 ${VERSION} 的更新日志。"
+            exit 1
+          fi
+          printf '%s\n' "$notes" > release-notes.md
+          echo "Extracted release notes for ${VERSION}:"
+          echo "----"
+          cat release-notes.md
+          echo "----"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ needs.prepare.outputs.sha }}
+          name: ${{ inputs.name || needs.prepare.outputs.tag }}
+          draft: ${{ inputs.draft }}
+          prerelease: ${{ inputs.prerelease }}
+          body_path: release-notes.md
+          fail_on_unmatched_files: true
+          files: |
+            dist/cebian-*-chrome.zip
+            dist/cebian-*-firefox.zip
+            dist/skills/*.zip
+
+  publish-stores:
+    name: Publish to Stores
+    needs: [prepare, github-release]
+    # 仅正式 Release(非 draft、非 prerelease)且勾选 publish_stores 时推商店
+    if: ${{ inputs.publish_stores && !inputs.draft && !inputs.prerelease }}
+    uses: ./.github/workflows/store-publish.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      target: all
+    secrets: inherit

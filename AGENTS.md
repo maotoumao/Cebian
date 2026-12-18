@@ -153,7 +153,7 @@ The repo keeps one root `CHANGELOG.md` following Keep a Changelog + SemVer, bili
 
 **Bilingual layout / 双语排版** — 每个小节正文**先列全部中文条目，空一行，再列全部对应英文条目**（顺序一一对应），不要逐行中英并排、不用 `/` 在条目内分隔中英。小节标题用 `中文 / English`。
 
-**Release cut-over / 发版收口** — 在改 `package.json` 版本号的发版提交里，把 `## [Unreleased]` 重命名为 `## X.Y.Z - YYYY-MM-DD`，并在顶部补一个新的空 `## [Unreleased]`。这一步**由人/AI 手动完成**（可用项目的 `cl` workflow 辅助审计补漏），**CI 不自动搬运** `[Unreleased]` 内容——CI 仅负责按 Changelog 内容发布 Release notes。
+**Release cut-over / 发版收口** — 在改 `package.json` 版本号的发版提交里，把 `## [Unreleased]` 重命名为 `## X.Y.Z - YYYY-MM-DD`，并在顶部补一个新的空 `## [Unreleased]`。既可手动完成（可用项目的 `cl` workflow 辅助审计补漏），也可直接触发 `.github/workflows/release.yml` 一键自动改版本号、收口 Changelog、打包并发布。`publish.yml` 仅按已有版本节提取 Release notes，不修改 `[Unreleased]`。
 
 ## Post-Task Code Review
 
