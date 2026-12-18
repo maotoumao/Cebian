@@ -164,6 +164,29 @@ export const mcpServers = storage.defineItem<MCPServerConfig[]>(
 
 export type { ThinkingLevel };
 
+// Record<ThinkingLevel> 保证穷举：pi 新增档位时这里编译报错，守卫不会悄悄拒掉新值
+const THINKING_LEVEL_SET: Record<ThinkingLevel, true> = {
+  off: true,
+  minimal: true,
+  low: true,
+  medium: true,
+  high: true,
+  xhigh: true,
+  max: true,
+};
+
+/** 思考档位守卫：备份恢复 / 手改数据可能带进非法值，读配置时据此丢弃。 */
+export function isThinkingLevel(v: unknown): v is ThinkingLevel {
+  return typeof v === 'string' && Object.hasOwn(THINKING_LEVEL_SET, v);
+}
+
+/** 模型身份守卫：只认 provider / modelId 都是非空字符串的对象。 */
+export function isModelIdentity(v: unknown): v is ModelIdentity {
+  if (typeof v !== 'object' || v === null) return false;
+  const r = v as Record<string, unknown>;
+  return typeof r.provider === 'string' && r.provider !== '' && typeof r.modelId === 'string' && r.modelId !== '';
+}
+
 // ─── Storage items (WXT defineItem) ───
 
 export const providerCredentials = storage.defineItem<ProviderCredentials>(
@@ -521,6 +544,7 @@ export type ToolbarPlacement = 'above' | 'below';
  * 翻译）。两块 UI 各有显示开关；工具条的 AI 单独配置，缺省回退对话主模型。
  *
  * `toolbarModel` 缺省（undefined）= 跟随主模型，语义同压缩模型的「跟随对话模型」。
+ * `toolbarThinkingLevel` 缺省 = 不指定档位：请求不带思考参数，与引入该设置前逐字节一致（#111）。
  */
 export interface PageInteractionSettings {
   /** 悬浮球显示开关。默认 true */
@@ -531,6 +555,8 @@ export interface PageInteractionSettings {
   toolbarPlacement: ToolbarPlacement;
   /** 工具条专用模型；缺省回退主模型 */
   toolbarModel?: ModelIdentity;
+  /** 工具条思考档位；缺省 = 不指定（不发送思考参数）。动作可单独覆盖 */
+  toolbarThinkingLevel?: ThinkingLevel;
   /** 悬浮球的页面生效范围（include 空 = 所有页面，exclude 优先扣除） */
   ballPages: PageScope;
   /** 划词工具条的页面生效范围。与悬浮球各存一份——两块 UI 的干扰场景不同 */
@@ -585,7 +611,13 @@ export function resolvePageInteractionSettings(
     showSelectionToolbar: merged.showSelectionToolbar,
     // 备份恢复原样写回存储值，可能带进非法值；不认识的一律回退默认。
     toolbarPlacement: merged.toolbarPlacement === 'below' ? 'below' : 'above',
-    ...(merged.toolbarModel ? { toolbarModel: merged.toolbarModel } : {}),
+    // 形状不对的模型身份（备份脏数据）丢弃 = 跟随主模型，免得设置页的模型选择器读到坏值
+    ...(isModelIdentity(merged.toolbarModel)
+      ? { toolbarModel: { provider: merged.toolbarModel.provider, modelId: merged.toolbarModel.modelId } }
+      : {}),
+    ...(isThinkingLevel(merged.toolbarThinkingLevel)
+      ? { toolbarThinkingLevel: merged.toolbarThinkingLevel }
+      : {}),
     ballPages: scopeOf('ballPages', legacy?.ballHiddenPages),
     toolbarPages: scopeOf('toolbarPages', legacy?.toolbarHiddenPages),
   };

@@ -236,3 +236,36 @@ describe('findPageAction — background 按 id 取定义', () => {
     expect(findPageAction(config({ custom: [custom()] }), 'custom-abcdef123456')?.transform).toBeUndefined();
   });
 });
+
+describe('findPageAction — 动作的模型 / 思考档位（#111）', () => {
+  const MODEL = { provider: 'custom:acme', modelId: 'acme-fast' };
+
+  it('自定义动作与内置 overlay 的合法覆盖原样带出', () => {
+    const c = config({
+      builtin: { explain: { model: MODEL, thinkingLevel: 'high' } },
+      custom: [custom({ model: MODEL, thinkingLevel: 'off' })],
+    });
+    expect(findPageAction(c, 'explain')).toMatchObject({ model: MODEL, thinkingLevel: 'high' });
+    expect(findPageAction(c, 'custom-abcdef123456')).toMatchObject({ model: MODEL, thinkingLevel: 'off' });
+  });
+
+  it('未配置 = 跟随工具条：结果里没有这两个字段', () => {
+    const action = findPageAction(config(), 'translate');
+    expect(action).not.toHaveProperty('model');
+    expect(action).not.toHaveProperty('thinkingLevel');
+  });
+
+  it('脏数据（形状不对的模型 / 非法档位）丢弃，回到跟随工具条', () => {
+    const c = config({
+      builtin: {
+        explain: { model: { provider: 'x' }, thinkingLevel: 'turbo' } as never,
+        summarize: { model: 'gpt' as never, thinkingLevel: 'constructor' as never },
+      },
+    });
+    for (const id of ['explain', 'summarize']) {
+      const action = findPageAction(c, id);
+      expect(action).not.toHaveProperty('model');
+      expect(action).not.toHaveProperty('thinkingLevel');
+    }
+  });
+});

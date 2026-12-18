@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { getBuiltinModels, type BuiltinProvider } from '@earendil-works/pi-ai/providers/all';
 import type { Api, Model } from '@earendil-works/pi-ai';
-import { listUsableModelGroups, hasUsableModel, isUsableModel } from '@/lib/providers/usable-models';
+import { listUsableModelGroups, hasUsableModel, isUsableModel, pickUsableModel } from '@/lib/providers/usable-models';
 import { customProviderKey } from '@/lib/providers/custom-models';
 import { resolveModel } from '@/lib/providers/resolve-model';
 import type {
@@ -106,6 +106,71 @@ describe('isUsableModel', () => {
   });
 
   it('未知 provider → false', () => {
-    expect(isUsableModel({ provider: 'nope', modelId: 'x' }, NO_CREDS, NO_CUSTOM)).toBe(false);
+    expect(isUsableModel({ provider: 'nope', modelId: 'x' }, NO_CREDS, NO_CUSTOM, NO_EXTRAS)).toBe(false);
+  });
+});
+
+describe('额外模型（#68）', () => {
+  const extras = (referenceModelId: string): BuiltinExtraModels => ({
+    openai: [{ modelId: 'gpt-extra', name: 'GPT Extra', reasoning: false, referenceModelId }],
+  });
+  const creds: ProviderCredentials = {
+    openai: { authType: 'apiKey', apiKey: 'sk-x', verified: false },
+  };
+
+  it('有凭据 + 参照可用 → 出现在该厂商分组末尾，isUsableModel 为 true', () => {
+    if (!builtinWithModels('openai')) return;
+    const ref = (getBuiltinModels('openai') as Model<Api>[])[0].id;
+    const group = listUsableModelGroups(creds, NO_CUSTOM, extras(ref)).find((g) => g.provider === 'openai');
+    expect(group!.models.at(-1)!.id).toBe('gpt-extra');
+    expect(isUsableModel({ provider: 'openai', modelId: 'gpt-extra' }, creds, NO_CUSTOM, extras(ref))).toBe(true);
+  });
+
+  it('参照模型已下架 → 不可选', () => {
+    if (!builtinWithModels('openai')) return;
+    expect(isUsableModel({ provider: 'openai', modelId: 'gpt-extra' }, creds, NO_CUSTOM, extras('__gone__'))).toBe(false);
+  });
+
+  it('厂商没有凭据 → 额外模型同样不可选，也不让 hasUsableModel 变 true', () => {
+    if (!builtinWithModels('openai')) return;
+    const ref = (getBuiltinModels('openai') as Model<Api>[])[0].id;
+    expect(isUsableModel({ provider: 'openai', modelId: 'gpt-extra' }, NO_CREDS, NO_CUSTOM, extras(ref))).toBe(false);
+    expect(hasUsableModel(NO_CREDS, NO_CUSTOM, extras(ref))).toBe(false);
+  });
+});
+
+describe('pickUsableModel（#111 多层回落）', () => {
+  const customKey = customProviderKey('acme');
+  const config: CustomProviderConfig = {
+    ...customConfig,
+    models: [
+      { modelId: 'acme-fast', name: 'Acme Fast', reasoning: false },
+      { modelId: 'acme-think', name: 'Acme Think', reasoning: true },
+    ],
+  };
+  const fast = { provider: customKey, modelId: 'acme-fast' };
+  const think = { provider: customKey, modelId: 'acme-think' };
+  const gone = { provider: customKey, modelId: 'acme-gone' };
+
+  it('取第一个可用候选，并解析出对应的运行时 Model', () => {
+    const picked = pickUsableModel([think, fast], NO_CREDS, [config], NO_EXTRAS);
+    expect(picked?.identity).toBe(think);
+    expect(picked?.model.id).toBe('acme-think');
+    expect(picked?.model.reasoning).toBe(true);
+  });
+
+  it('跳过空位与不可用的候选（模型已删 / 凭据被移除）', () => {
+    expect(pickUsableModel([undefined, gone, null, fast], NO_CREDS, [config], NO_EXTRAS)?.identity).toBe(fast);
+    // 内置 provider 无凭据：resolveModel 解析得出，但不可用 → 也要跳过
+    expect(builtinWithModels('openai')).toBe(true);
+    const openaiModel = (getBuiltinModels('openai') as Model<Api>[])[0];
+    const builtin = { provider: 'openai', modelId: openaiModel.id };
+    expect(resolveModel(builtin, NO_CREDS, NO_CUSTOM, NO_EXTRAS)).not.toBeNull();
+    expect(pickUsableModel([builtin, fast], NO_CREDS, [config], NO_EXTRAS)?.identity).toBe(fast);
+  });
+
+  it('全部不可用 / 没有候选 → null', () => {
+    expect(pickUsableModel([gone, undefined], NO_CREDS, [config], NO_EXTRAS)).toBeNull();
+    expect(pickUsableModel([], NO_CREDS, [config], NO_EXTRAS)).toBeNull();
   });
 });

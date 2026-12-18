@@ -5,7 +5,14 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { CodeMirrorEditor } from '@/components/editor/CodeMirrorEditor';
 import { PageScopeEditor } from './PageScopeEditor';
+import { ModelThinkingFields } from './ModelThinkingFields';
 import { useIsDark } from '@/hooks/useIsDark';
+import { useStorageItem } from '@/hooks/useStorageItem';
+import {
+  lastSelectedModel,
+  pageInteractionSettings,
+  resolvePageInteractionSettings,
+} from '@/lib/persistence/storage';
 import { resetBuiltinActionDraft } from '@/lib/page-actions/edit-config';
 import type { PageActionDraft } from '@/lib/page-actions/types';
 import { t } from '@/lib/i18n';
@@ -29,14 +36,21 @@ interface ToolbarActionEditorProps {
  * 后处理脚本写的是完整的 `transform(text, vars)` 函数（宿主按名字查到并调用），不是函数体。
  *
  * 内置与自定义动作共用同一组字段。内置动作的 prompt 草稿会装入本地化默认值；用户清空
- * 后保存即删除覆盖值，下次打开仍显示当前语言的默认 prompt。
+ * 后保存即删除覆盖值，下次打开仍显示当前语言的默认 prompt。模型与思考档位默认跟随
+ * 工具条设置（#111）。
  */
 export function ToolbarActionEditor({ initial, onSave, saving, onBack }: ToolbarActionEditorProps) {
   const [draft, setDraft] = useState<PageActionDraft>(initial);
   const [promptEditorKey, setPromptEditorKey] = useState(0);
   const isDark = useIsDark();
   const promptLabelId = useId();
+  const modelLabelId = useId();
   const transformLabelId = useId();
+  // 动作没选模型 / 选的不可用时依次回落工具条模型、对话主模型（与 runner 一致），
+  // 档位选择器按回落后的实际模型列档位。
+  const [storedSettings] = useStorageItem(pageInteractionSettings, undefined);
+  const [globalModel] = useStorageItem(lastSelectedModel, null);
+  const toolbarModel = resolvePageInteractionSettings(storedSettings).toolbarModel;
 
   const isBuiltin = draft.kind === 'builtin';
   // 自定义动作至少要有名字和提示词才存得住；内置动作随时可存（全空即回到默认）。
@@ -109,6 +123,24 @@ export function ToolbarActionEditor({ initial, onSave, saving, onBack }: Toolbar
             ])}
           />
         </div>
+      </div>
+
+      <div className="space-y-1.5" role="group" aria-labelledby={modelLabelId}>
+        <Label id={modelLabelId} className="text-sm">
+          {t('settings.pageInteraction.actions.modelAndThinking')}
+        </Label>
+        <p className="text-xs text-muted-foreground">
+          {t('settings.pageInteraction.actions.modelHint')}
+        </p>
+        <ModelThinkingFields
+          model={draft.model}
+          thinkingLevel={draft.thinkingLevel}
+          fallbackModels={[toolbarModel, globalModel]}
+          modelInheritLabel={t('settings.pageInteraction.actions.followToolbar')}
+          thinkingInheritLabel={t('settings.pageInteraction.actions.followToolbar')}
+          onModelChange={(model) => setDraft({ ...draft, model })}
+          onThinkingLevelChange={(thinkingLevel) => setDraft({ ...draft, thinkingLevel })}
+        />
       </div>
 
       <div className="space-y-1.5">

@@ -8,6 +8,7 @@
 
 import type { PageScope } from './match';
 import type { QuoteAttachment } from '@/lib/agent/attachments';
+import type { ModelIdentity, ThinkingLevel } from '@/lib/persistence/storage';
 
 /** 页面交互 runtime 消息的统一 kind 标记（区分于 recorder 等其它 runtime 消息）。 */
 export const PAGE_ACTION_KIND = 'cebian_page_action';
@@ -213,6 +214,10 @@ export interface CustomPageAction {
   pages?: PageScope;
   /** 输出后处理脚本：定义一个完整的 `transform(text, vars)` 函数；缺省 = 不做后处理。 */
   transform?: string;
+  /** 动作专用模型；缺省 = 跟随工具条设置。不可用时同样回落工具条 → 对话主模型。 */
+  model?: ModelIdentity;
+  /** 动作专用思考档位；缺省 = 跟随工具条设置。 */
+  thinkingLevel?: ThinkingLevel;
 }
 
 /** 内置动作的用户覆盖层。字段缺省即「用默认」，不写就是没改过。 */
@@ -227,6 +232,10 @@ export interface BuiltinActionOverlay {
   pages?: PageScope;
   /** 输出后处理脚本；缺省 = 不做后处理。 */
   transform?: string;
+  /** 动作专用模型；缺省 = 跟随工具条设置。 */
+  model?: ModelIdentity;
+  /** 动作专用思考档位；缺省 = 跟随工具条设置。 */
+  thinkingLevel?: ThinkingLevel;
 }
 
 /**
@@ -243,6 +252,10 @@ export interface PageActionDraft {
   systemPromptOverridden?: boolean;
   pages: PageScope;
   transform: string;
+  /** 动作专用模型；null = 跟随工具条设置（写回时省略）。 */
+  model: ModelIdentity | null;
+  /** 动作专用思考档位；null = 跟随工具条设置（写回时省略）。 */
+  thinkingLevel: ThinkingLevel | null;
 }
 
 /** 划词动作的全量配置。 */

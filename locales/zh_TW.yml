@@ -231,6 +231,9 @@ settings:
       promptHint: "告訴模型如何處理選取文字。輸入 $1 可插入變數。"
       # $1 / $2 = 模板變數名，渲染成字面量 {{name}}
       promptPlaceholder: "例如：擷取 $1 中的要點，並用 $2 回覆。"
+      modelAndThinking: "模型與思考"
+      modelHint: "預設跟隨工具列設定。所選模型無法使用時，會依序改用工具列模型、對話模型。"
+      followToolbar: "跟隨工具列設定"
       pages: "生效範圍"
       transform: "輸出後處理指令稿（選填）"
       transformHint: "用 JavaScript 加工產生完畢的輸出。定義名為 transform(text, vars) 的函式，回傳要顯示的字串。vars 提供與提示詞範本相同的環境變數：selected_text、context、page_url、page_title、date、ui_language。指令稿出錯時，原始輸出會原樣顯示。"
@@ -247,9 +250,10 @@ settings:
         below: "選取範圍下方"
         hint: "這一側放不下時，會自動改顯示在另一側。"
     model:
-      label: "工具列模型"
-      hint: "劃詞工具列使用的模型。通常選擇速度快、成本低的模型即可，預設與對話模型相同。"
+      label: "工具列模型與思考"
+      hint: "劃詞工具列使用的模型與思考深度。通常選擇速度快、成本低的模型即可。模型預設與對話模型相同，思考深度預設不指定；每個操作可個別設定。"
       followMain: "與對話模型相同"
+      thinkingUnset: "不指定（預設）"
   appearance:
     title: "外觀"
     language:
