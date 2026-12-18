@@ -27,7 +27,7 @@ import type { SlashPrompt } from '@/lib/ai-config/slash-prompt';
 import { vfs } from '@/lib/persistence/vfs';
 import { parseFrontmatter } from '@/lib/content/frontmatter';
 import { CEBIAN_PROMPTS_DIR } from '@/lib/persistence/vfs-paths';
-import { MAX_ATTACHMENT_COUNT, MAX_QUOTE_CHARS, RECORDING_MIME, type Attachment, type QuoteAttachment } from '@/lib/agent/attachments';
+import { MAX_ATTACHMENT_COUNT, MAX_QUOTE_CHARS, RECORDING_MIME, isSameQuote, type Attachment, type QuoteAttachment } from '@/lib/agent/attachments';
 import { useRecorder } from '@/hooks/useRecorder';
 import { useComposerAttachments } from '@/hooks/useComposerAttachments';
 import { useSpeechRecognition } from '@/hooks/useSpeechRecognition';
@@ -86,16 +86,15 @@ export interface ChatInputHandle {
   fill: (text: string) => void;
   /** 聊天页拖放区放下的文件；`folders` 是被排除的文件夹名，只用来提示。 */
   addFiles: (files: readonly File[], folders: readonly string[]) => void;
-  /** 划词「引用提问」送来的网页引用（#70）：加到附件里并聚焦输入框。发送中 / 取回排队消息中
-   *  不收（那一刻的附件要么随消息发出、要么马上被清空，或会占掉刚核过的名额），返回 false，
-   *  由调用方稍后再送。 */
-  addQuotes: (quotes: readonly QuoteAttachment[]) => boolean;
+  /** 网页划词「引用提问」（#70）或对话内划词（#103）送来的引用：加到附件里，确有加入时聚焦输入框。
+   *  发送中 / 取回排队消息中不收（那一刻的附件要么随消息发出、要么马上被清空，或会占掉刚核过的
+   *  名额），返回 `busy`，由调用方稍后再送；否则返回 `handled` 与实际加入的条数（重复、名额已满、
+   *  空文本的不算，已各自给过提示）。 */
+  addQuotes: (quotes: readonly QuoteAttachment[]) => AddQuotesResult;
 }
 
-/** 同一来源的同一段文字算同一条引用（#70），输入框里只留一份。 */
-function isSameQuote(a: Attachment, b: Attachment): boolean {
-  return a.type === 'quote' && b.type === 'quote' && a.text === b.text && a.sourceUrl === b.sourceUrl;
-}
+/** {@link ChatInputHandle.addQuotes} 的结果：`busy` = 这批没处理；`handled` = 处理过了，`added` 条确实进了输入框。 */
+type AddQuotesResult = { status: 'busy' } | { status: 'handled'; added: number };
 
 export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function ChatInput(
   { onSend, onOpenSettings, isAgentRunning, onCancel, userHistory, sessionId, model: currentModel, thinkingLevel: currentThinkingLevel, onModelChange, onThinkingChange, contextUsage, agentBusy, onCompact, onDispatchingChange, queue = [], queuePaused = false, onRemoveQueued, onTakeQueued, onSendQueuedNow },
@@ -193,6 +192,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   // 引用块的 key：附件对象在输入框里一直是同一个引用，按对象身份发一个固定 id。删掉前面的
   // 引用时，后面的（哪怕内容一模一样）不会接手它的展开状态
   const quoteIdsRef = useRef(new WeakMap<Attachment, string>());
+  // 对话内引用（#103）所属的会话：引用那一刻输入框绑定的会话 id。
+  // 只是输入框内部状态，不进消息信封；切到别的会话时据此移除不属于它的对话引用
+  const quoteSessionsRef = useRef(new WeakMap<Attachment, string | null>());
+  const bindQuoteSession = (att: Attachment) => {
+    if (att.type === 'quote' && att.origin === 'conversation') quoteSessionsRef.current.set(att, sessionIdRef.current);
+  };
   const quoteKey = (att: Attachment): string => {
     let id = quoteIdsRef.current.get(att);
     if (!id) {
@@ -502,6 +507,24 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     speech.stop();
   }, [sessionId, speech.stop]);
 
+  // 切换会话时移除别的会话里的对话内引用（#103）：它们说的是「本对话里的这段话」，带到别的
+  // 会话会指错对象。网页引用不分会话，照旧保留。
+  // 归属不会是 null：工具条只受理已落树的消息（带 data-entry-id，见 ChatSelectionToolbar），
+  // 而落树消息来自后台按会话广播的帧，那时输入框已绑定正式 id；新对话 null → id 发生在任何
+  // 消息落树之前，那一刻输入框里不可能有对话引用。所以归属与新会话不同就一律移除，不做改记。
+  const prevSessionIdRef = useRef<string | null>(sessionId ?? null);
+  useEffect(() => {
+    const prev = prevSessionIdRef.current;
+    const next = sessionId ?? null;
+    prevSessionIdRef.current = next;
+    if (prev === next) return;
+    const owners = quoteSessionsRef.current;
+    updateAttachments((list) => {
+      const kept = list.filter((a) => a.type !== 'quote' || a.origin !== 'conversation' || owners.get(a) === next);
+      return kept.length === list.length ? list : kept;
+    });
+  }, [sessionId, updateAttachments]);
+
   const handleKeyDown = (e: KeyboardEvent) => {
     // Don't intercept anything while the IME is composing (e.g. Chinese pinyin).
     if (e.nativeEvent.isComposing) return;
@@ -644,6 +667,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     // 取回期间不收新引用（见 addQuotes），否则可能占掉上面刚核过的名额
     editingQueuedRef.current = true;
     let result: QueueTakeResult;
+    const takenFrom = sessionIdRef.current;
     try {
       result = await onTakeQueued(item.id);
     } finally {
@@ -654,18 +678,28 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       return;
     }
     const taken = result.prompt;
+    // 取回期间切走了会话：消息已从原会话队列里移出，文字和不分会话的附件照旧放进输入框（与切换
+    // 会话时草稿保留的行为一致，不丢用户写的内容）；只属于原会话的部分丢弃——提示词标记（切换会话
+    // 时本来就清空）和对话内引用（#103，说的是原会话里的话）
+    const switched = sessionIdRef.current !== takenFrom;
     if (taken.text) setValue((prev) => (prev.trim() ? `${prev}\n${taken.text}` : taken.text));
     setHistoryIndex(null);
-    if (taken.slashPrompt) {
+    if (taken.slashPrompt && !switched) {
       slashPromptSeqRef.current++;
       setSlashPrompt(taken.slashPrompt);
     }
-    const restored = supportsImageRef.current
-      ? taken.attachments
-      : taken.attachments.filter((a) => a.type !== 'image');
-    if (restored.length < taken.attachments.length) toast.info(t('chat.composer.imageStripped'));
+    const restored = taken.attachments.filter(
+      (a) =>
+        (supportsImageRef.current || a.type !== 'image') &&
+        !(switched && a.type === 'quote' && a.origin === 'conversation'),
+    );
+    if (!supportsImageRef.current && taken.attachments.some((a) => a.type === 'image')) {
+      toast.info(t('chat.composer.imageStripped'));
+    }
     // 取回的引用与草稿里已有的同一段不重复加
     if (restored.length > 0) {
+      // 没切走时，其中的对话内引用归当前会话
+      restored.forEach(bindQuoteSession);
       updateAttachments((prev) => [...prev, ...restored.filter((a) => !prev.some((p) => isSameQuote(p, a)))]);
     }
     focusCaretAtEnd();
@@ -915,8 +949,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     ingestFiles(files, 'upload');
   };
 
-  // 引用（#70）：同一来源的同一段文字只加一次；过长截断；占附件名额
-  const applyQuotes = (quotes: readonly QuoteAttachment[]) => {
+  // 引用（#70 / #103）：同一来源的同一段文字只加一次；过长截断；占附件名额。返回实际加入的条数
+  const applyQuotes = (quotes: readonly QuoteAttachment[]): number => {
+    let added = 0;
     let duplicated = 0;
     let skipped = 0;
     let truncated = false;
@@ -941,20 +976,23 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           skipped++;
           continue;
         }
+        bindQuoteSession(quote);
         next.push(quote);
         if (cut) truncated = true;
       }
-      return next.length === prev.length ? prev : next;
+      added = next.length - prev.length;
+      return added === 0 ? prev : next;
     });
     if (truncated) toast.warning(t('chat.composer.quoteTruncated', [MAX_QUOTE_CHARS]));
     if (duplicated > 0) toast.info(t('chat.composer.quoteAlreadyAdded'));
     if (skipped > 0) toast.warning(t('chat.composer.maxAttachments', [MAX_ATTACHMENT_COUNT]));
-    focusCaretAtEnd();
+    // 一条都没加进去时不抢焦点：对话内划词（#103）没引用成，还要保住用户在消息里的选区
+    if (added > 0) focusCaretAtEnd();
+    return added;
   };
-  const addQuotes = (quotes: readonly QuoteAttachment[]): boolean => {
-    if (isDispatchingRef.current || editingQueuedRef.current) return false;
-    applyQuotes(quotes);
-    return true;
+  const addQuotes = (quotes: readonly QuoteAttachment[]): AddQuotesResult => {
+    if (isDispatchingRef.current || editingQueuedRef.current) return { status: 'busy' };
+    return { status: 'handled', added: applyQuotes(quotes) };
   };
 
   // 不传依赖：addDroppedFiles 每次渲染都会换新，句柄跟着重建拿到最新闭包，重建一个小对象的开销可以忽略
@@ -1185,7 +1223,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
         </div>
 
         {/*
-          * 网页引用（#70）：用户在下面写自己的问题
+          * 引用（网页 #70 / 对话内 #103）：用户在下面写自己的问题
           */}
         {attachments.some((a) => a.type === 'quote') && (
           <div className="flex flex-col gap-1.5 px-3 pt-1 max-h-40 overflow-y-auto">
@@ -1196,6 +1234,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                   text={att.text}
                   sourceUrl={att.sourceUrl}
                   sourceTitle={att.sourceTitle}
+                  origin={att.origin}
                   onRemove={() => removeQuote(att)}
                   removeDisabled={isDispatching}
                 />

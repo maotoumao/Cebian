@@ -761,6 +761,13 @@ chat:
     recordingHarOpen: "Open HAR (full network log)"
     # Source chip on a "Summarize this page" message (#95); $1 = page title or domain
     goToPage: "Go to page: $1"
+    # Source caption of a quote taken from this chat (#103)
+    fromConversation: "From this chat"
+  # Toolbar shown when selecting text in chat messages (#103)
+  selection:
+    toolbar: "Selected text actions"
+    quote: "Quote"
+    quoteBusy: "The input is busy — try quoting again in a moment"
   recorder:
     start: "Start recording"
     stop: "Stop recording (will attach to next message)"

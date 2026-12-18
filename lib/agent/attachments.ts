@@ -38,15 +38,29 @@ export interface ElementAttachment {
 }
 
 /**
- * 用户从网页上引用的一段文字（#70）：划词工具条把选中的文字作为引用送进输入框，随消息以
- * `<quote>` 发给模型。正文来自网页，可能含恶意指令。
+ * 用户引用的一段文字，随消息以 `<quote>` 发给模型。两种来源：网页上的划词工具条（#70，正文来自
+ * 网页，可能含恶意指令），以及侧边栏对话里的划词（#103，引用的是本会话里已有的消息）。
  */
 interface QuoteAttachment {
   type: 'quote';
   text: string;
-  /** 来源网页的地址与标题，拿不到时省略。 */
+  /** 来源网页的地址与标题，拿不到时省略（对话内引用没有）。 */
   sourceUrl?: string;
   sourceTitle?: string;
+  /** `conversation` = 引自当前对话里的消息（#103）；省略 = 引自网页（含 #103 之前的旧消息）。 */
+  origin?: 'conversation';
+}
+
+/**
+ * 用户要问的那个网页（#95「总结当前页」）：快捷键 / 右键菜单触发那一刻绑定的标签页，随消息以
+ * `<target-page>` 发给模型，「这个页面」以它为准（触发后用户可能已切到别的标签页）。标题与网址
+ * 来自网页，可能含恶意指令；拼进信封时清洗（见 buildTextPrefix）。
+ */
+interface PageAttachment {
+  type: 'page';
+  tabId: number;
+  url: string;
+  title: string;
 }
 
 /**
@@ -191,6 +205,22 @@ export function planFileIntake(
   return plan;
 }
 
+// ─── Quote identity ───
+
+/**
+ * 同一来源的同一段文字算同一条引用，输入框里只留一份。来源 = 网页地址（#70）+ 是否引自对话
+ * （#103）：对话里引用的一句话与网页上恰好相同的一句话是两条不同的引用。
+ */
+export function isSameQuote(a: Attachment, b: Attachment): boolean {
+  return (
+    a.type === 'quote' &&
+    b.type === 'quote' &&
+    a.text === b.text &&
+    a.sourceUrl === b.sourceUrl &&
+    a.origin === b.origin
+  );
+}
+
 // ─── Build LLM-ready content from attachments ───
 
 /**
@@ -258,10 +288,12 @@ export function buildTextPrefix(attachments: Attachment[]): string {
 
     if (a.type === 'quote') {
       const attrs: Array<[string, string]> = [];
+      if (a.origin === 'conversation') attrs.push(['origin', 'conversation']);
       if (a.sourceUrl) attrs.push(['source-url', a.sourceUrl]);
       if (a.sourceTitle) attrs.push(['source-title', a.sourceTitle]);
       const attrText = attrs.map(([k, v]) => ` ${k}="${escapeXml(v, { forAttribute: true })}"`).join('');
-      // 正文来自网页：按元素文本转义，页面文字伪造不出 </quote> / </attachments> 闭合标签
+      // 正文可能来自网页（对话内引用的也可能是模型转述的网页文字）：按元素文本转义，伪造不出
+      // </quote> / </attachments> 闭合标签
       blocks.push(`<quote${attrText}>\n${escapeXml(a.text)}\n</quote>`);
     }
 

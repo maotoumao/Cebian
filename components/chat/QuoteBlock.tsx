@@ -1,22 +1,15 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
 import { t } from '@/lib/i18n';
-import { cn } from '@/lib/utils';
-
-/** 来源网址的主机名，用作没有标题时的来源文字；解析不了就不显示。 */
-function hostOf(url: string | undefined): string | undefined {
-  if (!url) return undefined;
-  try {
-    return new URL(url).hostname || undefined;
-  } catch {
-    return undefined;
-  }
-}
+import { cn, hostnameOf } from '@/lib/utils';
+import type { QuoteAttachment } from '@/lib/agent/attachments';
 
 interface QuoteBlockProps {
   text: string;
   sourceUrl?: string;
   sourceTitle?: string;
+  /** `conversation` = 引自当前对话（#103），说明行显示「来自对话」；省略 = 引自网页。 */
+  origin?: QuoteAttachment['origin'];
   /** 传了才显示删除按钮：输入框里的引用能删，已发送消息里的不能。 */
   onRemove?: () => void;
   removeDisabled?: boolean;
@@ -24,11 +17,11 @@ interface QuoteBlockProps {
 }
 
 /**
- * 一段从网页引用的文字（#70）：左侧竖线 + 默认最多三行正文 + 来源。输入框与已发送的消息共用；
- * 点击（或聚焦后按 Enter / 空格）展开 / 收起全文。
+ * 一段引用的文字（网页 #70 / 对话内 #103）：左侧竖线 + 默认最多三行正文 + 来源说明行。输入框与
+ * 已发送的消息共用；点击（或聚焦后按 Enter / 空格）展开 / 收起全文。
  */
-export function QuoteBlock({ text, sourceUrl, sourceTitle, onRemove, removeDisabled, className }: QuoteBlockProps) {
-  const source = sourceTitle || hostOf(sourceUrl);
+export function QuoteBlock({ text, sourceUrl, sourceTitle, origin, onRemove, removeDisabled, className }: QuoteBlockProps) {
+  const source = origin === 'conversation' ? t('chat.attachments.fromConversation') : sourceTitle || hostnameOf(sourceUrl);
   const [expanded, setExpanded] = useState(false);
   const toggle = () => setExpanded((v) => !v);
   // 在引用里拖选文字（想复制）松手时也会触发 click，这时不切换
