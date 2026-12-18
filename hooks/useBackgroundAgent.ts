@@ -585,9 +585,12 @@ export function useBackgroundAgent(callbacks: AgentPortCallbacks) {
       // `<user-request>`，乐观态与广播态会解析出不同的结果。提示词块则在带了提示词时才包，
       // 否则只挂了提示词、没打字的那一轮会渲染成彻底空白（连气泡都没有），像消息发丢了。
       const request = wrapUserRequest(text.trim());
-      // 引用按后台顺序放在最前：它显示在气泡上方，晚一拍出现会把问题往下顶。其余附件（文件正文
-      // 不转义、录制要等后台写盘）照旧等广播回来再显示；图片走下面的 content 块。
-      const attachmentBlock = buildTextPrefix((attachments ?? []).filter((a) => a.type === 'quote'));
+      // 引用与目标页（#95）按后台顺序放在最前：引用显示在气泡上方、目标页显示成来源标签，晚一拍
+      // 出现会让气泡跳动。其余附件（文件正文不转义、录制要等后台写盘）照旧等广播回来再显示；图片走
+      // 下面的 content 块。
+      const attachmentBlock = buildTextPrefix(
+        (attachments ?? []).filter((a) => a.type === 'quote' || a.type === 'page'),
+      );
       const optimisticText = [
         attachmentBlock,
         slashPrompt ? buildSlashPromptBlock(slashPrompt) : '',

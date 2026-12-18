@@ -112,6 +112,16 @@ export function unescapeXml(s: string): string {
     .replace(/&amp;/g, '&');
 }
 
+/** 网址的主机名（来源标签 / 引用来源用）；解析不了或没有主机名时返回 undefined。 */
+export function hostnameOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    return new URL(url).hostname || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Escape regex metacharacters in a string so it can be embedded inside a
  *  `RegExp` source as a literal match. Generic — no callers required to
  *  be source code-related. */

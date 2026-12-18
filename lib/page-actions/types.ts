@@ -25,6 +25,12 @@ export const PAGE_ACTION_KIND = 'cebian_page_action';
  *   `PendingQuote[]`）
  * - `confirm_quotes`：侧边栏确认这几条已进了输入框，background 才把它们删掉——读与删分开，
  *   侧边栏取到一半卸载也不丢；重复投递由输入框按来源 + 正文去重兜住
+ * - `list_quick_prompts` / `confirm_quick_prompts`：快捷键 / 右键菜单「总结当前页」（#95）
+ *   暂存的待发提问，读删分开的握手与引用同构；侧边栏只在提问真正发出去之后才确认。带
+ *   `instanceId` 的读取会把读到的提问短时占用给这个侧边栏实例（同窗口开着两个实例时不双发）；
+ *   再带 `peek` 则只看不占（用 instanceId 区分哪些占用是自己的）；都不带就是匿名只看
+ * - `pause_quick_prompt`：侧边栏没有可用模型、发不出某条提问时，让 background 把它标记为已暂停
+ *   （并释放占用）。已暂停的提问不再触发跳转到新对话、不再重复提示，只在停在新对话且模型可用时发出
  */
 export type PageActionMessage =
   | { kind: typeof PAGE_ACTION_KIND; type: 'toggle_sidepanel' }
@@ -40,7 +46,10 @@ export type PageActionMessage =
     }
   | { kind: typeof PAGE_ACTION_KIND; type: 'quote_to_sidepanel'; text: string }
   | { kind: typeof PAGE_ACTION_KIND; type: 'list_quotes'; windowId: number }
-  | { kind: typeof PAGE_ACTION_KIND; type: 'confirm_quotes'; windowId: number; ids: string[] };
+  | { kind: typeof PAGE_ACTION_KIND; type: 'confirm_quotes'; windowId: number; ids: string[] }
+  | { kind: typeof PAGE_ACTION_KIND; type: 'list_quick_prompts'; windowId: number; instanceId?: string; peek?: boolean }
+  | { kind: typeof PAGE_ACTION_KIND; type: 'pause_quick_prompt'; windowId: number; id: string }
+  | { kind: typeof PAGE_ACTION_KIND; type: 'confirm_quick_prompts'; windowId: number; ids: string[] };
 
 /** background 暂存的一条待送引用：id 供侧边栏确认接收。 */
 interface PendingQuote {
@@ -92,6 +101,77 @@ function isPendingQuoteList(v: unknown): v is PendingQuote[] {
   );
 }
 
+// ─── 快捷键 / 右键菜单「总结当前页」（#95） ───
+
+/**
+ * background 暂存的一条待发提问：触发那一刻就绑定目标页（tab 之后可能已切走或导航）。
+ * `text` 是提示词本身；标题 / URL 来自页面、不可信，随消息作为 `page` 附件发出，拼进信封时清洗（见 lib/agent/attachments.ts）。
+ */
+interface PendingQuickPrompt {
+  id: string;
+  text: string;
+  tabId: number;
+  url: string;
+  title: string;
+  /** 已因没有可用模型暂停过（提示已经弹过）：不再触发跳转与提示，只在新对话且模型可用时发出。 */
+  paused?: boolean;
+}
+
+/** background → 侧边栏：本窗口有待发提问（#95）。侧边栏据此切到新对话并发 `list_quick_prompts`。 */
+const QUICK_PROMPTS_PENDING_KIND = 'cebian_quick_prompts_pending';
+
+interface QuickPromptsPendingMessage {
+  kind: typeof QUICK_PROMPTS_PENDING_KIND;
+  windowId: number;
+}
+
+function isQuickPromptsPendingMessage(m: unknown): m is QuickPromptsPendingMessage {
+  return (
+    typeof m === 'object' &&
+    m !== null &&
+    (m as { kind?: unknown }).kind === QUICK_PROMPTS_PENDING_KIND &&
+    typeof (m as { windowId?: unknown }).windowId === 'number'
+  );
+}
+
+/**
+ * `list_quick_prompts` 的响应：本次可取的提问，以及（若有提问正被别的侧边栏实例占用）多久后
+ * 占用到期、值得再来查一次——占用方被关掉时没有人会通知，侧边栏据此自己补查，不依赖 SW 存活。
+ */
+interface QuickPromptListing {
+  prompts: PendingQuickPrompt[];
+  recheckInMs?: number;
+}
+
+function isPendingQuickPrompt(p: unknown): p is PendingQuickPrompt {
+  if (typeof p !== 'object' || p === null) return false;
+  const r = p as Record<string, unknown>;
+  return (
+    typeof r.id === 'string' &&
+    typeof r.text === 'string' &&
+    typeof r.tabId === 'number' &&
+    typeof r.url === 'string' &&
+    typeof r.title === 'string' &&
+    (r.paused === undefined || typeof r.paused === 'boolean')
+  );
+}
+
+/** `list_quick_prompts` 响应的守卫：跨上下文传来的数据不信任形状。 */
+function isQuickPromptListing(v: unknown): v is QuickPromptListing {
+  if (typeof v !== 'object' || v === null) return false;
+  const r = v as Record<string, unknown>;
+  return (
+    Array.isArray(r.prompts) &&
+    r.prompts.every(isPendingQuickPrompt) &&
+    (r.recheckInMs === undefined || (typeof r.recheckInMs === 'number' && Number.isFinite(r.recheckInMs) && r.recheckInMs >= 0))
+  );
+}
+
+/** 确认消息里的 id 列表（引用与待发提问共用）。 */
+function isIdList(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((id) => typeof id === 'string');
+}
+
 /** background → 侧边栏的「自关」指令。Chrome 无 sidePanel.close API，只能让目标窗口的
  *  侧边栏自己 `window.close()`；windowId 用于多窗口时精确命中。 */
 export const CLOSE_SIDEPANEL_KIND = 'cebian_close_sidepanel';
@@ -120,8 +200,16 @@ export function isPageActionMessage(m: unknown): m is PageActionMessage {
   }
   if (r.type === 'quote_to_sidepanel') return typeof r.text === 'string';
   if (r.type === 'list_quotes') return typeof r.windowId === 'number';
-  if (r.type === 'confirm_quotes') {
-    return typeof r.windowId === 'number' && Array.isArray(r.ids) && r.ids.every((id) => typeof id === 'string');
+  if (r.type === 'list_quick_prompts') {
+    return (
+      typeof r.windowId === 'number' &&
+      (r.instanceId === undefined || typeof r.instanceId === 'string') &&
+      (r.peek === undefined || typeof r.peek === 'boolean')
+    );
+  }
+  if (r.type === 'pause_quick_prompt') return typeof r.windowId === 'number' && typeof r.id === 'string';
+  if (r.type === 'confirm_quotes' || r.type === 'confirm_quick_prompts') {
+    return typeof r.windowId === 'number' && isIdList(r.ids);
   }
   if (r.type === 'continue_in_sidepanel') {
     return (
@@ -338,3 +426,7 @@ export function isPageActionStreamMessage(m: unknown): m is PageActionStreamMess
 // 引用提问（#70）的消息契约
 export { QUOTES_PENDING_KIND, isPendingQuoteList, isQuotesPendingMessage };
 export type { PendingQuote, QuotesPendingMessage };
+
+// 快捷键 / 右键菜单「总结当前页」（#95）的消息契约
+export { QUICK_PROMPTS_PENDING_KIND, isQuickPromptListing, isQuickPromptsPendingMessage };
+export type { PendingQuickPrompt, QuickPromptListing, QuickPromptsPendingMessage };

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { assertJsonSerializable } from '@/lib/shims/pi-harness/session/session';
 import type { Message } from '@earendil-works/pi-ai';
-import { buildTextPrefix, type QuoteAttachment, type RecordingAttachment } from './attachments';
+import { buildTextPrefix, type PageAttachment, type QuoteAttachment, type RecordingAttachment } from './attachments';
 import { REMINDER_INSTRUCTIONS_BLOCK, wrapUserRequest } from './prompt-envelope';
 import {
   extractSlashPrompt,

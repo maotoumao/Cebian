@@ -7,9 +7,12 @@ import {
   isPageActionMessage,
   isPageActionRequest,
   isPageActionStreamMessage,
+  isQuickPromptListing,
   isPendingQuoteList,
+  isQuickPromptsPendingMessage,
   isQuotesPendingMessage,
   PAGE_ACTION_KIND,
+  QUICK_PROMPTS_PENDING_KIND,
   QUOTES_PENDING_KIND,
 } from '@/lib/page-actions/types';
 
@@ -125,5 +128,47 @@ describe('引用提问（#70）的消息守卫', () => {
     expect(isPendingQuoteList([q({ type: 'quote', text: 'a', sourceUrl: 42 })])).toBe(false);
     expect(isPendingQuoteList([null])).toBe(false);
     expect(isPendingQuoteList(q({ type: 'quote', text: 'a' }))).toBe(false);
+  });
+});
+
+describe('总结当前页（#95）的消息守卫', () => {
+  it('list_quick_prompts / confirm_quick_prompts 只认合法字段', () => {
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'list_quick_prompts', windowId: 3 })).toBe(true);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'list_quick_prompts' })).toBe(false);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'list_quick_prompts', windowId: 3, instanceId: 'i' })).toBe(true);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'list_quick_prompts', windowId: 3, instanceId: 1 })).toBe(false);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'list_quick_prompts', windowId: 3, instanceId: 'i', peek: true })).toBe(true);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'list_quick_prompts', windowId: 3, peek: 'yes' })).toBe(false);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'pause_quick_prompt', windowId: 3, id: 'a' })).toBe(true);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'pause_quick_prompt', windowId: 3 })).toBe(false);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'confirm_quick_prompts', windowId: 3, ids: ['a'] })).toBe(true);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'confirm_quick_prompts', windowId: 3, ids: 'a' })).toBe(false);
+    expect(isPageActionMessage({ kind: PAGE_ACTION_KIND, type: 'confirm_quick_prompts', windowId: '3', ids: [] })).toBe(false);
+    expect(isPageActionMessage({ kind: 'other', type: 'list_quick_prompts', windowId: 3 })).toBe(false);
+  });
+
+  it('「有待发提问」通知要带数字 windowId，且不与引用通知混淆', () => {
+    expect(isQuickPromptsPendingMessage({ kind: QUICK_PROMPTS_PENDING_KIND, windowId: 1 })).toBe(true);
+    expect(isQuickPromptsPendingMessage({ kind: QUICK_PROMPTS_PENDING_KIND })).toBe(false);
+    expect(isQuickPromptsPendingMessage({ kind: QUOTES_PENDING_KIND, windowId: 1 })).toBe(false);
+    expect(isQuotesPendingMessage({ kind: QUICK_PROMPTS_PENDING_KIND, windowId: 1 })).toBe(false);
+  });
+
+  it('list_quick_prompts 响应：每项字段齐全且类型正确，补查间隔可选且为非负数', () => {
+    const p = { id: 'a', text: 'Summarize', tabId: 7, url: 'https://x.test/', title: 'X' };
+    const ok = (prompts: unknown[], extra: object = {}) => isQuickPromptListing({ prompts, ...extra });
+    expect(ok([])).toBe(true);
+    expect(ok([p, { ...p, id: 'b' }])).toBe(true);
+    expect(ok([], { recheckInMs: 1500 })).toBe(true);
+    expect(ok([], { recheckInMs: -1 })).toBe(false);
+    expect(ok([], { recheckInMs: '1' })).toBe(false);
+    expect(ok([{ ...p, tabId: '7' }])).toBe(false);
+    expect(ok([{ ...p, title: undefined }])).toBe(false);
+    expect(ok([{ ...p, id: 1 }])).toBe(false);
+    expect(ok([{ ...p, paused: true }])).toBe(true);
+    expect(ok([{ ...p, paused: 'yes' }])).toBe(false);
+    expect(ok([null])).toBe(false);
+    expect(isQuickPromptListing([p])).toBe(false);
+    expect(isQuickPromptListing(null)).toBe(false);
   });
 });

@@ -12,7 +12,7 @@ import { unescapeXml } from '@/lib/utils';
 import { SLASH_PROMPT_ONLY_REQUEST } from '@/lib/ai-config/slash-prompt';
 import { REMINDER_INSTRUCTIONS_BLOCK, USER_REQUEST_CLOSE, USER_REQUEST_OPEN, wrapUserRequest } from '@/lib/agent/prompt-envelope';
 import type { NetworkCaptureState } from '@/lib/recorder/network-types';
-import type { QuoteAttachment } from '@/lib/agent/attachments';
+import type { PageAttachment, QuoteAttachment } from '@/lib/agent/attachments';
 
 // ─── Parsed attachment metadata for UI display ───
 
@@ -21,11 +21,16 @@ export interface ParsedUserAttachments {
   elements: { selector: string }[];
   files: { name: string; type: string }[];
   quotes: ParsedQuote[];
+  /** 「总结当前页」（#95）绑定的目标页。 */
+  pages: ParsedPage[];
   recordings: ParsedRecording[];
 }
 
 /** 用户消息里一段 `<quote>` 引用（#70），字段同 QuoteAttachment。 */
 type ParsedQuote = Omit<QuoteAttachment, 'type'>;
+
+/** 用户消息里一条 `<target-page>`（#95），字段同 PageAttachment。 */
+type ParsedPage = Omit<PageAttachment, 'type'>;
 
 /** 用户消息里一个 `<recording>` 的元数据（从信封属性解析）。 */
 export interface ParsedRecording {
@@ -168,6 +173,8 @@ const ATTACHMENTS_OPEN = '<attachments>\n';
 const REMINDER_PREFIX = `${REMINDER_INSTRUCTIONS_BLOCK}\n\n`;
 const QUOTE_RECORD_RE = /^<quote((?:\s+[\w-]+="[^"]*")*)>\n([^<]*)\n<\/quote>$/;
 const QUOTE_CLOSE = '\n</quote>';
+// 目标页（#95）紧跟在引用之后，属性全部转义过，同样只从块首这一段读
+const PAGE_RECORD_RE = /^<target-page((?:\s+[\w-]+="[^"]*")+) \/>/;
 const ATTACHMENTS_BLOCK_RE = /<attachments>([\s\S]*?)<\/attachments>/;
 
 // 网络录制状态的全集：用 Record 列出，新增状态时这里不补就编译不过
@@ -178,26 +185,31 @@ function isNetworkState(value: string | undefined): value is NetworkCaptureState
 }
 
 /**
- * 读出信封附件块开头的那几条引用（规则见 ATTACHMENTS_OPEN 上方的说明）。
+ * 读出信封附件块开头的那几条引用与目标页（规则见 ATTACHMENTS_OPEN 上方的说明；buildTextPrefix
+ * 先排引用、再排目标页）。
  *
  * 只认数组形式的 content：后台拼的信封（直发 / steer / agent.prompt）和 UI 的乐观消息都是
  * `[{ type: 'text', … }]`，编辑也保持这个形状；字符串 content 只有「在侧边栏继续」固化的
  * 页面原文（新旧都是），页面文字再怎么伪装成信封也读不出引用。
  */
-function extractQuotes(msg: Message): ParsedQuote[] {
-  if (!Array.isArray(msg.content)) return [];
-  const raw = getRawUserText(msg);
+function extractLeadingRecords(msg: Message): { quotes: ParsedQuote[]; pages: ParsedPage[] } {
   const quotes: ParsedQuote[] = [];
-  if (!matchUserRequest(raw)) return quotes;
+  const pages: ParsedPage[] = [];
+  const result = { quotes, pages };
+  if (!Array.isArray(msg.content)) return result;
+  const raw = getRawUserText(msg);
+  if (!matchUserRequest(raw)) return result;
   let pos = raw.startsWith(REMINDER_PREFIX) ? REMINDER_PREFIX.length : 0;
-  if (!raw.startsWith(ATTACHMENTS_OPEN, pos)) return quotes;
+  if (!raw.startsWith(ATTACHMENTS_OPEN, pos)) return result;
   pos += ATTACHMENTS_OPEN.length;
   // 带录制时块首是一段结构说明注释（系统写的常量），跳过
   if (raw.startsWith('<!--', pos)) {
     const end = raw.indexOf('-->', pos);
-    if (end < 0) return quotes;
+    if (end < 0) return result;
     pos = end + 3;
   }
+  const attrsOf = (text: string) =>
+    new Map([...text.matchAll(ATTRIBUTE_RE)].map(([, key, value]) => [key, unescapeXml(value)]));
   for (;;) {
     while (raw[pos] === '\n') pos++;
     if (!raw.startsWith('<quote', pos)) break;
@@ -206,7 +218,7 @@ function extractQuotes(msg: Message): ParsedQuote[] {
     const next = closeAt + QUOTE_CLOSE.length;
     const m = raw.slice(pos, next).match(QUOTE_RECORD_RE);
     if (!m) break;
-    const attrs = new Map([...m[1].matchAll(ATTRIBUTE_RE)].map(([, key, value]) => [key, unescapeXml(value)]));
+    const attrs = attrsOf(m[1]);
     const sourceUrl = attrs.get('source-url');
     const sourceTitle = attrs.get('source-title');
     quotes.push({
@@ -216,12 +228,25 @@ function extractQuotes(msg: Message): ParsedQuote[] {
     });
     pos = next;
   }
-  return quotes;
+  for (;;) {
+    while (raw[pos] === '\n') pos++;
+    const m = raw.slice(pos).match(PAGE_RECORD_RE);
+    if (!m) break;
+    const attrs = attrsOf(m[1]);
+    const tabId = Number(attrs.get('tab-id'));
+    pages.push({
+      tabId: Number.isFinite(tabId) ? tabId : -1,
+      url: attrs.get('url') ?? '',
+      title: attrs.get('title') ?? '',
+    });
+    pos += m[0].length;
+  }
+  return result;
 }
 
 /** Extract attachment metadata from a user message for display in the chat bubble. */
 export function extractUserAttachments(msg: Message): ParsedUserAttachments {
-  const result: ParsedUserAttachments = { images: [], elements: [], files: [], quotes: [], recordings: [] };
+  const result: ParsedUserAttachments = { images: [], elements: [], files: [], quotes: [], pages: [], recordings: [] };
   if (msg.role !== 'user') return result;
 
   // Extract images from content blocks
@@ -247,7 +272,9 @@ export function extractUserAttachments(msg: Message): ParsedUserAttachments {
       type: unescapeXml(m[2]),
     });
   }
-  result.quotes = extractQuotes(msg);
+  const leading = extractLeadingRecords(msg);
+  result.quotes = leading.quotes;
+  result.pages = leading.pages;
   for (const m of attachBlock.matchAll(RECORDING_RE)) {
     const attrs = new Map([...m[1].matchAll(ATTRIBUTE_RE)].map(([, key, value]) => [key, unescapeXml(value)]));
     const count = (key: string) => (attrs.has(key) ? Number(attrs.get(key)) : undefined);

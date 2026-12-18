@@ -13,6 +13,7 @@ const EXPECTED_TAGS = [
   'user_profile',
   'slash-prompt',
   'user-request',
+  'target-page',
 ] as const;
 
 describe('stripEnvelopeTags', () => {

@@ -5,6 +5,7 @@
 extName: "Cebian · 開源 AI 側邊欄智能體"
 extDescription: "瀏覽器側邊欄裡的 AI 智能體，用你自己的 OpenAI / Anthropic / Google API Key，免訂閱、無帳號。讀網頁、拾取元素、裝 MCP 工具、跑 Skill 工作流，資料全部存於本機。AGPL-3.0 開源。"
 actionTitle: "開啟 Cebian 側邊欄"
+commandSummarizePage: "在新對話中總結目前頁面"
 
 # ─── 通用（UI 中複用）───
 common:
@@ -135,6 +136,9 @@ pageActions:
     # $1 = 指令稿拋出的錯誤
     transformFailed: "後處理指令稿執行失敗，顯示原始輸出——$1"
     empty: "沒有輸出。"
+  summarizePage:
+    menuTitle: "用 Cebian 總結此頁面"
+    defaultPrompt: "讀取目前頁面內容，簡明扼要地總結重點。"
 
 # ─── 設定 ───
 settings:
@@ -254,6 +258,14 @@ settings:
       hint: "劃詞工具列使用的模型與思考深度。通常選擇速度快、成本低的模型即可。模型預設與對話模型相同，思考深度預設不指定；每個操作可個別設定。"
       followMain: "與對話模型相同"
       thinkingUnset: "不指定（預設）"
+    shortcut:
+      title: "總結頁面快捷鍵"
+      hint: "按下快捷鍵，或在網頁上按右鍵選擇「用 Cebian 總結此頁面」，即可開啟側邊欄並在新對話中總結該頁面。"
+      binding: "快捷鍵"
+      unset: "未設定"
+      change: "變更快捷鍵"
+      prompt: "提示詞"
+      promptHint: "作為新對話的第一則訊息傳送，所總結的頁面會作為來源標籤附在訊息上。留空則使用預設提示詞。"
   appearance:
     title: "外觀"
     language:
@@ -713,6 +725,8 @@ chat:
     recordingHarFailed: "HAR 儲存失敗"
     recordingHarDownload: "下載 HAR（完整網路記錄）"
     recordingHarOpen: "開啟 HAR（完整網路記錄）"
+    # 「總結目前頁面」訊息上的來源標籤（#95）；$1 = 頁面標題或網域
+    goToPage: "前往頁面：$1"
   recorder:
     start: "開始錄製"
     stop: "停止錄製（會隨下一條訊息發送）"
@@ -1154,6 +1168,7 @@ errors:
   compactionFailed: "上下文壓縮失敗，對話維持不變，請稍後再試。"
   pageActionGone: "找不到該操作。"
   pageActionSaveFailed: "儲存失敗，請重試。"
+  summaryPromptSaveFailed: "總結提示詞儲存失敗，請重試。"
   extraModelsSaveFailed: "額外模型儲存失敗，請再試一次。"
   compactionSettingsSaveFailed: "儲存上下文壓縮設定失敗，請重試。"
   followUpSettingSaveFailed: "儲存任務執行中傳送訊息的設定失敗，請重試。"

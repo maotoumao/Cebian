@@ -1,5 +1,6 @@
 import type { ImageContent } from '@earendil-works/pi-ai';
 import { escapeXml } from '@/lib/utils';
+import { ENVELOPE_TAGS, stripEnvelopeTags } from './prompt-envelope';
 import { RECORDING_SCHEMA_COMMENT } from '@/lib/recorder/schema-doc';
 import type { NetworkCaptureState } from '@/lib/recorder/network-types';
 
@@ -88,6 +89,7 @@ export type Attachment =
   | TextFileAttachment
   | ElementAttachment
   | QuoteAttachment
+  | PageAttachment
   | RecordingAttachment;
 
 /** MIME type for serialized recording JSON. Used for both the agent-prompt
@@ -103,6 +105,9 @@ export const MAX_RECORDING_SIZE = 256 * 1024;         // 256 KB
 export const MAX_ATTACHMENT_COUNT = 10;
 /** 一段引用（#70）最多保留的字符数：整页全选也不至于把提示词撑爆。 */
 export const MAX_QUOTE_CHARS = 20_000;
+/** 目标页（#95）标题 / 网址进信封前的长度上限：正常页面远用不到，只为挡住超长标题撑爆消息。 */
+const MAX_PAGE_TITLE_CHARS = 300;
+const MAX_PAGE_URL_CHARS = 2000;
 
 const TEXT_EXTENSIONS = new Set([
   '.txt', '.md', '.csv', '.tsv', '.log',
@@ -189,17 +194,41 @@ export function planFileIntake(
 // ─── Build LLM-ready content from attachments ───
 
 /**
- * 把元素 / 文件 / 引用 / 录制附件拼成 `<attachments>` 块，各条记录之间空一行；一条都没有时
- * 返回空串（图片走单独的多模态 content 块）。
+ * 清洗目标页（#95）的标题 / 网址：先剥掉伪造的信封标签（含 target-page 本身），再把换行等空白
+ * 压成一个空格，截到上限。之后照常按属性转义——转义只防结构被打断，剥标签防的是模型被「看起来
+ * 像信封」的文字骗到（见 prompt-envelope.ts）。
+ */
+function cleanPageField(s: string, maxChars: number): string {
+  return stripEnvelopeTags(s).replace(/\s+/g, ' ').trim().slice(0, maxChars);
+}
+
+/**
+ * 附件块里的结构标签：各条记录自己的标签，加上外层信封标签。文件正文原样拼进块里（不整体转义，
+ * 模型要读原文），其中这些标签的 `<` 改成 `&lt;`：正文闭合不了自己，也插不进一条看起来与真记录
+ * 同级的 `<target-page>` / `<quote>` 等。其余附件的网页文字都已整体转义，不需要这一步。
+ */
+const STRUCTURAL_TAG_RE = new RegExp(
+  `<(\\/?(?:${['attached-file', 'selected-element', 'quote', 'recording', ...ENVELOPE_TAGS].join('|')}))(?=[\\s/>])`,
+  'gi',
+);
+
+function neutralizeStructuralTags(s: string): string {
+  return s.replace(STRUCTURAL_TAG_RE, '&lt;$1');
+}
+
+/**
+ * 把元素 / 文件 / 引用 / 目标页 / 录制附件拼成 `<attachments>` 块，各条记录之间空一行；一条都
+ * 没有时返回空串（图片走单独的多模态 content 块）。
  */
 export function buildTextPrefix(attachments: Attachment[]): string {
   const blocks: string[] = [];
 
-  // 引用排在最前：它的正文都转义过，前面没有任何未转义的内容，显示时从块首连续读引用即可，
-  // 后面的文件正文写什么都影响不到（见 message-helpers 的 extractQuotes）
+  // 引用、目标页依次排在最前：它们的内容都转义过，前面没有任何未转义的内容，显示时从块首连续
+  // 读这几条即可，后面的文件正文写什么都影响不到（见 message-helpers 的 extractLeadingRecords）
   const ordered = [
     ...attachments.filter((a) => a.type === 'quote'),
-    ...attachments.filter((a) => a.type !== 'quote'),
+    ...attachments.filter((a) => a.type === 'page'),
+    ...attachments.filter((a) => a.type !== 'quote' && a.type !== 'page'),
   ];
 
   for (const a of ordered) {
@@ -223,7 +252,7 @@ export function buildTextPrefix(attachments: Attachment[]): string {
 
     if (a.type === 'file') {
       blocks.push(
-        `<attached-file name="${escapeXml(a.name, { forAttribute: true })}" type="${escapeXml(a.mimeType, { forAttribute: true })}">\n${a.content}\n</attached-file>`,
+        `<attached-file name="${escapeXml(a.name, { forAttribute: true })}" type="${escapeXml(a.mimeType, { forAttribute: true })}">\n${neutralizeStructuralTags(a.content)}\n</attached-file>`,
       );
     }
 
@@ -234,6 +263,15 @@ export function buildTextPrefix(attachments: Attachment[]): string {
       const attrText = attrs.map(([k, v]) => ` ${k}="${escapeXml(v, { forAttribute: true })}"`).join('');
       // 正文来自网页：按元素文本转义，页面文字伪造不出 </quote> / </attachments> 闭合标签
       blocks.push(`<quote${attrText}>\n${escapeXml(a.text)}\n</quote>`);
+    }
+
+    if (a.type === 'page') {
+      const attrs: Array<[string, string]> = [
+        ['tab-id', String(Math.trunc(a.tabId))],
+        ['title', cleanPageField(a.title, MAX_PAGE_TITLE_CHARS)],
+        ['url', cleanPageField(a.url, MAX_PAGE_URL_CHARS)],
+      ];
+      blocks.push(`<target-page${attrs.map(([k, v]) => ` ${k}="${escapeXml(v, { forAttribute: true })}"`).join('')} />`);
     }
 
     if (a.type === 'recording') {
@@ -280,4 +318,4 @@ export function extractImages(attachments: Attachment[]): ImageContent[] {
     .map(a => ({ type: 'image' as const, data: a.data, mimeType: a.mimeType }));
 }
 
-export type { QuoteAttachment };
+export type { PageAttachment, QuoteAttachment };

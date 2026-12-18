@@ -41,7 +41,7 @@ const CJK_RE = /[\u4e00-\u9fa5]/;
 // indicates a namespace violation per the i18n-naming skill.
 const ALLOWED_TOP_KEYS = new Set([
   // Manifest exception (Chrome __MSG_*__ does not allow dots in key).
-  'extName', 'extDescription', 'actionTitle',
+  'extName', 'extDescription', 'actionTitle', 'commandSummarizePage',
   // Namespaces.
   'common', 'chat', 'settings', 'provider', 'tools', 'vfs', 'permission', 'dialogs', 'errors', 'agent', 'pageActions',
 ]);

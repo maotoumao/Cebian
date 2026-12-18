@@ -152,6 +152,64 @@ describe('resolvePageInteractionSettings — 工具条位置', () => {
   });
 });
 
+describe('resolvePageInteractionSettings — 工具条模型', () => {
+  it('合法模型身份保留（且是复制的）', () => {
+    const toolbarModel = { provider: 'custom:acme', modelId: 'acme-fast' };
+    const s = resolvePageInteractionSettings({ toolbarModel });
+    expect(s.toolbarModel).toEqual(toolbarModel);
+    expect(s.toolbarModel).not.toBe(toolbarModel);
+  });
+
+  it('缺省 / 形状不对的值丢弃，回到跟随主模型', () => {
+    expect(resolvePageInteractionSettings(undefined)).not.toHaveProperty('toolbarModel');
+    for (const bad of ['gpt', { provider: 'x' }, { modelId: 'y' }, { provider: '', modelId: 'y' }, { provider: 1, modelId: 'y' }, null]) {
+      expect(resolvePageInteractionSettings({ toolbarModel: bad } as never)).not.toHaveProperty('toolbarModel');
+    }
+  });
+});
+
+describe('resolvePageInteractionSettings — 工具条思考档位（#111）', () => {
+  it('缺省 = 不指定：结果里不出现该字段', () => {
+    expect(resolvePageInteractionSettings(undefined)).not.toHaveProperty('toolbarThinkingLevel');
+    expect(resolvePageInteractionSettings({ showSelectionToolbar: true })).not.toHaveProperty('toolbarThinkingLevel');
+  });
+
+  it('合法档位原样保留（含 off）', () => {
+    expect(resolvePageInteractionSettings({ toolbarThinkingLevel: 'high' }).toolbarThinkingLevel).toBe('high');
+    expect(resolvePageInteractionSettings({ toolbarThinkingLevel: 'off' }).toolbarThinkingLevel).toBe('off');
+  });
+
+  it('非法值（备份脏数据 / 原型键）丢弃，回到不指定', () => {
+    for (const bad of ['turbo', '', 'constructor', '__proto__', 3, null]) {
+      expect(
+        resolvePageInteractionSettings({ toolbarThinkingLevel: bad } as never),
+      ).not.toHaveProperty('toolbarThinkingLevel');
+    }
+  });
+});
+
+describe('resolvePageInteractionSettings — 总结提示词（#95）', () => {
+  it('缺省 / 空串 = 用默认提示词：结果里不出现该字段', () => {
+    expect(resolvePageInteractionSettings(undefined)).not.toHaveProperty('summaryPrompt');
+    expect(resolvePageInteractionSettings({ summaryPrompt: '' })).not.toHaveProperty('summaryPrompt');
+  });
+
+  it('字符串原样保留（含首尾空白，设置页即改即存不跟输入打架）', () => {
+    expect(resolvePageInteractionSettings({ summaryPrompt: ' 列出三个要点 ' }).summaryPrompt).toBe(' 列出三个要点 ');
+  });
+
+  it('非字符串（备份脏数据）丢弃', () => {
+    for (const bad of [42, null, ['x'], { text: 'x' }, true]) {
+      expect(resolvePageInteractionSettings({ summaryPrompt: bad } as never)).not.toHaveProperty('summaryPrompt');
+    }
+  });
+
+  it('改别的字段整表写回时不会丢掉它', () => {
+    const s = resolvePageInteractionSettings({ summaryPrompt: 'Custom', showFloatingBall: false });
+    expect(resolvePageInteractionSettings({ ...s, showFloatingBall: true }).summaryPrompt).toBe('Custom');
+  });
+});
+
 describe('resolveChatAppearance', () => {
   const DEFAULT = { fontScalePercent: 100, fontPreset: 'default', customFontName: '' };
 
