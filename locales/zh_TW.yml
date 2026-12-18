@@ -883,6 +883,8 @@ chat:
     exampleTabsTitle: "整理我的分頁"
     exampleTabsPrompt: "請看看我目前開了哪些分頁，依主題幫我歸類，並指出可以關掉的重複頁面。"
     scrollToBottom: "跳至最新訊息"
+    prevTurn: "上一則提問"
+    nextTurn: "下一則提問"
 
 # ─── 供應商子元件（OAuth / API Key / 自訂）───
 provider:

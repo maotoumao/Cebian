@@ -898,6 +898,8 @@ chat:
     exampleTabsTitle: "Organize my tabs"
     exampleTabsPrompt: "Take a look at the tabs I currently have open, group them by topic, and point out any duplicate pages I can close."
     scrollToBottom: "Jump to latest"
+    prevTurn: "Previous question"
+    nextTurn: "Next question"
 
 # ─── Provider sub-components (OAuth / API Key / custom) ───
 provider:

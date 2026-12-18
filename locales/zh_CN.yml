@@ -883,6 +883,8 @@ chat:
     exampleTabsTitle: "整理我的标签页"
     exampleTabsPrompt: "请看看我当前打开了哪些标签页，按主题帮我归类，并指出可以关掉的重复页面。"
     scrollToBottom: "跳至最新消息"
+    prevTurn: "上一条提问"
+    nextTurn: "下一条提问"
 
 # ─── 提供商子组件（OAuth / API Key / 自定义）───
 provider:

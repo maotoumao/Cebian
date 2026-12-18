@@ -91,9 +91,13 @@ export function UserMessageBubble({
   onEdit,
   branch,
   sessionId,
+  turnAnchor,
 }: {
   msg?: Message;
   children?: ReactNode;
+  /** 是否作为「上一条 / 下一条提问」导航的锚点（#89）：只有真实的用户提问才是，
+   *  交互式工具结果复用这个气泡时不传。 */
+  turnAnchor?: boolean;
   /** 当前会话 id，用来拼录制 HAR 的打开地址；缺省时不显示 HAR 入口。 */
   sessionId?: string | null;
   /** 编辑已发送消息（issue #44）：以新文案从此消息重新生成。仅当消息已落树
@@ -127,9 +131,15 @@ export function UserMessageBubble({
     if (next && next !== text) onEdit?.(next);
   };
 
+  // 锚点属性在编辑态 / 展示态两种根节点上都要有，编辑时导航仍能定位到这一轮
+  const anchorProps = {
+    'data-entry-id': entryId,
+    'data-chat-turn': turnAnchor ? '' : undefined,
+  };
+
   if (editing) {
     return (
-      <div className="self-end w-[95%]">
+      <div className="self-end w-[95%]" {...anchorProps}>
         <div className="bg-card border border-border rounded-2xl p-2 flex flex-col gap-2">
           <textarea
             ref={textareaRef}
@@ -180,7 +190,7 @@ export function UserMessageBubble({
   const hasBubble = hasText || quotes.length > 0;
 
   return (
-    <div className="self-end max-w-[95%] group/user">
+    <div className="self-end max-w-[95%] group/user" {...anchorProps}>
       {hasBubble && (
         // max-w-full：引用的来源行不换行、长 URL 不降低最小宽度，没有上限时 w-fit 会撑破外层
         <div className="bg-card border border-border px-4 py-3 rounded-2xl w-fit max-w-full ml-auto flex flex-col gap-2">
