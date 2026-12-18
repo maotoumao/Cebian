@@ -5,6 +5,12 @@
 
 import { t } from '@/lib/i18n';
 import { replaceTemplateVars } from '@/lib/ai-config/template';
+import {
+  isModelIdentity,
+  isThinkingLevel,
+  type ModelIdentity,
+  type ThinkingLevel,
+} from '@/lib/persistence/storage';
 import { matchesPageScope, resolvePageScope, type PageScope } from './match';
 import {
   BUILTIN_PAGE_ACTION_IDS,
@@ -92,6 +98,10 @@ export interface ResolvedPageAction {
   pages: PageScope;
   /** 输出后处理脚本（完整的 `transform(text, vars)` 函数）；缺省 = 不做后处理。 */
   transform?: string;
+  /** 动作专用模型（已校验形状）；缺省 = 跟随工具条设置。 */
+  model?: ModelIdentity;
+  /** 动作专用思考档位（已校验取值）；缺省 = 跟随工具条设置。 */
+  thinkingLevel?: ThinkingLevel;
   /** LLM 的 system 提示词（含动作指令）。 */
   renderSystemPrompt(params: PageActionParams): string;
 }
@@ -106,6 +116,7 @@ function resolveCustom(action: CustomPageAction): ResolvedPageAction {
     pages: resolvePageScope(action.pages),
     renderSystemPrompt: renderSystemPrompt(action.systemPrompt),
     ...(action.transform ? { transform: action.transform } : {}),
+    ...modelFields(action),
   };
 }
 
@@ -125,6 +136,20 @@ function resolveBuiltin(def: PageActionDef, config: PageActionsConfig): Resolved
     enabled: overlay?.enabled !== false,
     pages: resolvePageScope(overlay?.pages),
     ...(overlay?.transform ? { transform: overlay.transform } : {}),
+    ...modelFields(overlay),
+  };
+}
+
+/** 动作的模型 / 思考档位覆盖：备份恢复 / 手改数据可能带进脏值，形状不对的直接丢弃
+ *  （= 跟随工具条），不让它流到 runner 再解析失败。 */
+function modelFields(
+  source: { model?: unknown; thinkingLevel?: unknown } | undefined,
+): Pick<ResolvedPageAction, 'model' | 'thinkingLevel'> {
+  return {
+    ...(isModelIdentity(source?.model)
+      ? { model: { provider: source.model.provider, modelId: source.model.modelId } }
+      : {}),
+    ...(isThinkingLevel(source?.thinkingLevel) ? { thinkingLevel: source.thinkingLevel } : {}),
   };
 }
 

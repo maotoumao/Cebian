@@ -231,6 +231,9 @@ settings:
       promptHint: "告诉模型如何处理选中文本。输入 $1 可插入变量。"
       # $1 / $2 = 模板变量名，渲染成字面量 {{name}}
       promptPlaceholder: "例如：提取 $1 中的要点，并用 $2 回答。"
+      modelAndThinking: "模型与思考"
+      modelHint: "默认跟随工具条设置。所选模型不可用时，依次改用工具条模型、对话模型。"
+      followToolbar: "跟随工具条设置"
       pages: "生效范围"
       transform: "输出后处理脚本（可选）"
       transformHint: "对生成完毕的输出做加工的 JavaScript。定义名为 transform(text, vars) 的函数，返回要显示的字符串。vars 与提示词模板同一套环境变量：selected_text、context、page_url、page_title、date、ui_language。脚本出错时原样显示原始输出。"
@@ -247,9 +250,10 @@ settings:
         below: "选区下方"
         hint: "这一侧放不下时，会自动出现在另一侧。"
     model:
-      label: "工具条模型"
-      hint: "划词工具条使用的模型。通常选择速度快、成本低的模型即可，默认与对话模型相同。"
+      label: "工具条模型与思考"
+      hint: "划词工具条使用的模型与思考深度。通常选择速度快、成本低的模型即可。模型默认与对话模型相同，思考深度默认不指定；每个操作可单独设置。"
       followMain: "与对话模型相同"
+      thinkingUnset: "不指定（默认）"
   appearance:
     title: "外观"
     language:

@@ -89,3 +89,24 @@ export function isUsableModel(
       group.models.some((model) => model.id === identity.modelId),
   );
 }
+
+/**
+ * 按优先级取第一个此刻可用的模型身份并解析成运行时 `Model`；全部不可用返回 null。
+ *
+ * 用于「动作 → 工具条 → 对话主模型」这类多层回落（#111）：每个候选都先过
+ * `isUsableModel`，所以某层的模型下架或凭据被删时安静地落到下一层，而不是选中一个
+ * 必然请求失败的模型。空位（null / undefined）直接跳过。
+ */
+export function pickUsableModel(
+  candidates: readonly (ModelIdentity | null | undefined)[],
+  credentials: ProviderCredentials,
+  customProviders: CustomProviderConfig[],
+  extraModels: BuiltinExtraModels,
+): { identity: ModelIdentity; model: Model<Api> } | null {
+  for (const identity of candidates) {
+    if (!identity || !isUsableModel(identity, credentials, customProviders, extraModels)) continue;
+    const model = resolveModel(identity, credentials, customProviders, extraModels);
+    if (model) return { identity, model };
+  }
+  return null;
+}

@@ -29,6 +29,8 @@ function draft(over: Partial<PageActionDraft> = {}): PageActionDraft {
     systemPrompt: 'do it',
     pages: { include: [], exclude: [] },
     transform: '',
+    model: null,
+    thinkingLevel: null,
     ...over,
   };
 }
@@ -353,5 +355,64 @@ describe('moveAction', () => {
       'custom-aaaaaaaaaaaa',
       'summarize',
     ]);
+  });
+});
+
+describe('动作的模型 / 思考档位（#111）', () => {
+  const MODEL = { provider: 'custom:acme', modelId: 'acme-fast' };
+
+  it('新草稿两项都是 null（跟随工具条）', () => {
+    const d = newActionDraft(config());
+    expect(d.model).toBeNull();
+    expect(d.thinkingLevel).toBeNull();
+  });
+
+  it('null 不落库：自定义动作与内置 overlay 都不出现这两个字段', () => {
+    const next = saveActionDraft(config(), draft());
+    expect(next.custom[0]).not.toHaveProperty('model');
+    expect(next.custom[0]).not.toHaveProperty('thinkingLevel');
+    const builtin = saveActionDraft(
+      config(),
+      draft({ id: 'explain', kind: 'builtin', systemPrompt: 'pageActions.prompts.explain' }),
+    );
+    expect(builtin.builtin.explain).toBeUndefined();
+  });
+
+  it('自定义动作：显式选择才写入，模型身份是复制的', () => {
+    const model = { ...MODEL };
+    const next = saveActionDraft(config(), draft({ model, thinkingLevel: 'off' }));
+    expect(next.custom[0]).toMatchObject({ model: MODEL, thinkingLevel: 'off' });
+    expect(next.custom[0].model).not.toBe(model);
+  });
+
+  it('内置动作：只改模型 / 档位也会写成 overlay', () => {
+    const next = saveActionDraft(
+      config(),
+      draft({
+        id: 'translate',
+        kind: 'builtin',
+        systemPrompt: 'pageActions.prompts.translate',
+        model: MODEL,
+        thinkingLevel: 'high',
+      }),
+    );
+    expect(next.builtin.translate).toEqual({ model: MODEL, thinkingLevel: 'high' });
+  });
+
+  it('改回跟随（null）后保存 → 字段被去掉，overlay 变空则整条删除', () => {
+    const before = config({ builtin: { translate: { model: MODEL, thinkingLevel: 'high' } } });
+    const next = saveActionDraft(
+      before,
+      draft({ id: 'translate', kind: 'builtin', systemPrompt: 'pageActions.prompts.translate' }),
+    );
+    expect(next.builtin.translate).toBeUndefined();
+  });
+
+  it('重置内置动作把模型 / 档位一并清回跟随', () => {
+    const reset = resetBuiltinActionDraft(
+      draft({ id: 'explain', kind: 'builtin', model: MODEL, thinkingLevel: 'low' }),
+    );
+    expect(reset.model).toBeNull();
+    expect(reset.thinkingLevel).toBeNull();
   });
 });

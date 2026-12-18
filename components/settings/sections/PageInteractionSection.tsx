@@ -3,7 +3,6 @@ import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
-import { ModelSelector } from '@/components/chat/ModelSelector';
 import { InlineRadioGroup, type RadioOption } from '@/components/settings/InlineRadioGroup';
 import { PageScopeEditor } from '@/components/settings/page-interaction/PageScopeEditor';
 import { ToolbarActionList } from '@/components/settings/page-interaction/ToolbarActionList';
@@ -15,8 +14,7 @@ import {
   pageInteractionSettings,
   resolvePageActionsConfig,
   resolvePageInteractionSettings,
-  providerCredentials,
-  customProviders as customProvidersStorage,
+  lastSelectedModel,
   type PageInteractionSettings,
   type ToolbarPlacement,
 } from '@/lib/persistence/storage';
@@ -62,8 +60,7 @@ function PageScopeField({
  */
 function PageInteractionPanel({ onEditAction }: { onEditAction: (id: string) => void }) {
   const [stored, setStored] = useStorageItem(pageInteractionSettings, undefined);
-  const [providers] = useStorageItem(providerCredentials, {});
-  const [customProviderList] = useStorageItem(customProvidersStorage, []);
+  const [globalModel] = useStorageItem(lastSelectedModel, null);
   const [storedActions, setStoredActions] = useStorageItem(pageActionsConfig, undefined);
   const placementLabelId = useId();
   const placementHintId = useId();
@@ -150,23 +147,25 @@ function PageInteractionPanel({ onEditAction }: { onEditAction: (id: string) => 
         />
       </div>
 
-      <div className="flex items-center justify-between gap-4">
-        <div className="min-w-0 space-y-1">
+      {/*
+        * 两个选择器放在说明下方：侧边栏窄，与说明并排会把说明挤成细长一条
+        */}
+      <div className="space-y-1.5">
+        <div className="space-y-1">
           <Label className="text-sm">{t('settings.pageInteraction.model.label')}</Label>
           <p className="text-xs text-muted-foreground">
             {t('settings.pageInteraction.model.hint')}
           </p>
         </div>
-        <div className="shrink-0">
-          <ModelSelector
-            activeModel={settings.toolbarModel ?? null}
-            configuredProviders={providers}
-            customProviders={customProviderList}
-            onSelect={(provider, modelId) => patch({ toolbarModel: { provider, modelId } })}
-            inheritOption={{
-              label: t('settings.pageInteraction.model.followMain'),
-              onSelect: () => patch({ toolbarModel: undefined }),
-            }}
+        <div>
+          <ModelThinkingFields
+            model={settings.toolbarModel ?? null}
+            thinkingLevel={settings.toolbarThinkingLevel ?? null}
+            fallbackModels={[globalModel]}
+            modelInheritLabel={t('settings.pageInteraction.model.followMain')}
+            thinkingInheritLabel={t('settings.pageInteraction.model.thinkingUnset')}
+            onModelChange={(model) => patch({ toolbarModel: model ?? undefined })}
+            onThinkingLevelChange={(level) => patch({ toolbarThinkingLevel: level ?? undefined })}
           />
         </div>
       </div>
@@ -218,6 +217,8 @@ function draftFor(config: PageActionsConfig, actionId: string): PageActionDraft 
         : config.custom.find((a) => a.id === action.id)?.systemPrompt ?? '',
     pages: resolvePageScope(action.pages),
     transform: action.transform ?? '',
+    model: action.model ?? null,
+    thinkingLevel: action.thinkingLevel ?? null,
   };
 }
 

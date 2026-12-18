@@ -38,6 +38,8 @@ function newActionDraft(config: PageActionsConfig): PageActionDraft {
     systemPrompt: '',
     pages: { include: [], exclude: [] },
     transform: '',
+    model: null,
+    thinkingLevel: null,
   };
 }
 
@@ -51,6 +53,20 @@ function resetBuiltinActionDraft(draft: PageActionDraft): PageActionDraft {
     systemPromptOverridden: false,
     pages: { include: [], exclude: [] },
     transform: '',
+    model: null,
+    thinkingLevel: null,
+  };
+}
+
+/** 动作的模型 / 思考档位：null（跟随工具条）不落库，只写用户显式选过的。 */
+function modelOverrides(
+  draft: PageActionDraft,
+): Pick<BuiltinActionOverlay, 'model' | 'thinkingLevel'> {
+  return {
+    ...(draft.model
+      ? { model: { provider: draft.model.provider, modelId: draft.model.modelId } }
+      : {}),
+    ...(draft.thinkingLevel ? { thinkingLevel: draft.thinkingLevel } : {}),
   };
 }
 
@@ -81,6 +97,7 @@ function overlayFrom(
       : {}),
     ...(pages ? { pages } : {}),
     ...(transform ? { transform } : {}),
+    ...modelOverrides(draft),
   };
   return Object.keys(next).length > 0 ? next : undefined;
 }
@@ -109,6 +126,7 @@ function saveActionDraft(
     ...(existing?.enabled === false ? { enabled: false } : {}),
     ...(pages ? { pages } : {}),
     ...(transform ? { transform } : {}),
+    ...modelOverrides(draft),
   };
   const custom = existing
     ? config.custom.map((a) => (a.id === draft.id ? next : a))

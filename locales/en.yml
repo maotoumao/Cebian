@@ -236,6 +236,9 @@ settings:
       promptHint: "Tells the model what to do with the selected text. Type $1 to insert a variable."
       # $1 / $2 = template variable names, rendered literally as {{name}}
       promptPlaceholder: "e.g. Extract the key points from $1 and reply in $2."
+      modelAndThinking: "Model and thinking"
+      modelHint: "Follows the toolbar settings by default. If the chosen model becomes unavailable, the toolbar model is used, then the conversation model."
+      followToolbar: "Follow toolbar settings"
       pages: "Where it applies"
       transform: "Post-process script (optional)"
       transformHint: "JavaScript for post-processing the completed output. Define a function named transform(text, vars) that returns the string to display. vars provides the same environment variables as prompt templates: selected_text, context, page_url, page_title, date, ui_language. If the script fails, the original output is displayed unchanged."
@@ -252,9 +255,10 @@ settings:
         below: "Below the selection"
         hint: "If there isn't room on that side, it appears on the other side."
     model:
-      label: "Toolbar model"
-      hint: "The model used by all toolbar actions. A fast, low-cost model is usually enough. Defaults to the conversation model."
+      label: "Toolbar model and thinking"
+      hint: "The model and thinking level used by toolbar actions. A fast, low-cost model is usually enough. The model defaults to the conversation model, and no thinking level is set by default. Each action can override both."
       followMain: "Same as conversation model"
+      thinkingUnset: "Not set (default)"
   appearance:
     title: "Appearance"
     language:
