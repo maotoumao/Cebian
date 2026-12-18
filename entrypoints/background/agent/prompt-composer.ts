@@ -7,8 +7,8 @@
 //
 // 造 Agent 实例本身在同目录的 `factory.ts` —— 它只接收本文件产出的成形字符串。
 
-import { userInstructions as userInstructionsStorage, memorySettings } from '@/lib/persistence/storage';
-import { DEFAULT_SYSTEM_PROMPT } from './system-prompt';
+import { userInstructions as userInstructionsStorage, memorySettings, pageCitations } from '@/lib/persistence/storage';
+import { CITATION_INSTRUCTIONS, DEFAULT_SYSTEM_PROMPT } from './system-prompt';
 import { gatherPageContext } from './page-context';
 import { buildTextPrefix, type Attachment } from '@/lib/agent/attachments';
 import { scanSkillIndex, buildSkillsBlock } from '@/lib/ai-config/scanner';
@@ -129,9 +129,10 @@ async function composeUserMessage(
  * 化」的 diff 逻辑。
  */
 async function composeSystemPrompt(sessionId: string, memoryEnabled?: boolean): Promise<string> {
-  const [instructions, skillMetas] = await Promise.all([
+  const [instructions, skillMetas, citationsEnabled] = await Promise.all([
     userInstructionsStorage.getValue(),
     scanSkillIndex(),
+    pageCitations.getValue(),
   ]);
   // memoryEnabled 由调用方传入时复用其快照（让同一轮的 system / user 注入读同一个值）；
   // 未传时（如初始建会话路径）自行读取。
@@ -144,6 +145,8 @@ async function composeSystemPrompt(sessionId: string, memoryEnabled?: boolean): 
     SESSION_ID: sessionId,
     MEMORY_LIMITATION: memoryLimitationLine(enabled),
     MEMORY_SECTION: enabled ? `\n${MEMORY_INSTRUCTIONS}\n` : '',
+    // 引用网页原文（#109）：开启时在 Output 段末尾追加引用规则，关闭时为空串、模板回到原样。
+    CITATION_SECTION: citationsEnabled ? `\n${CITATION_INSTRUCTIONS}\n` : '',
   });
 }
 

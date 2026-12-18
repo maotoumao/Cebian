@@ -383,6 +383,16 @@ export const followUpDelivery = storage.defineItem<FollowUpDelivery>(
   { fallback: 'queue' },
 );
 
+/**
+ * 总结 / 引用网页时是否让模型在观点后附上可定位原文的引用链接（#109）。只控制系统提示词里
+ * 带不带引用规则；聊天气泡里的 `#:~:text=` 链接不论开关都渲染成可点击定位的上标小圆标
+ *（关闭后已有回复里的引用照常可用）。默认开。
+ */
+export const pageCitations = storage.defineItem<boolean>(
+  'local:pageCitations',
+  { fallback: true },
+);
+
 /** 录制选项（录操作 / 网络请求），记住上次的选择。 */
 export const recorderOptions = storage.defineItem<RecorderOptions>(
   'local:recorderOptions',

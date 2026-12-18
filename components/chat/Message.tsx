@@ -17,6 +17,8 @@ import { downloadFile } from '@/lib/utils';
 import { recordingMetaText, recordingTitle } from '@/components/chat/recording-meta';
 import { RECORDING_HAR_DIR } from '@/lib/recorder/constants';
 import { browser } from 'wxt/browser';
+import { toast } from 'sonner';
+import { openCitation } from '@/lib/browser/text-fragment';
 import type { Message } from '@earendil-works/pi-ai';
 
 /* ─── Branch switcher ─── */
@@ -385,6 +387,8 @@ function extractSpeakText(el: HTMLElement | null): string {
     const container = pre.parentElement ?? pre;
     container.replaceWith(document.createTextNode(`${period}${notice}${period}`));
   }
+  // 网页原文引用的上标编号（#109）念出来只是一串孤立的数字，直接去掉；文字不是编号的引用链接照常朗读。
+  for (const badge of Array.from(target.querySelectorAll('[data-citation-badge]'))) badge.remove();
   // KaTeX 公式（MathML 输出）：textContent 会把 MathML 结构文本和 annotation
   // 里的 LaTeX 源码各读一遍，念出来是乱码般的重复符号。整体替换成 LaTeX
   // 源码——朗读出来至少是可理解的公式描述。
@@ -455,12 +459,28 @@ export function AgentMessage({
 }
 
 /* ─── Agent Text Block (Markdown) ─── */
+
+/**
+ * 点击回复里的网页原文引用（#109）：定位已打开的页面并高亮原文，没开着就新开。页面里找不到原文
+ *（页面已变化 / 不允许注入）时提示用户。模块级函数，引用稳定，不会让 MarkdownRenderer 的 context 抖动。
+ */
+function openCitationFromChat(url: string): void {
+  openCitation(url)
+    .then((result) => {
+      if (result === 'not-found') toast.error(t('errors.citationNotFound'));
+    })
+    .catch((err) => {
+      console.warn('[citation] open failed:', err);
+      toast.error(t('errors.openTabFailed'));
+    });
+}
+
 export function AgentTextBlock({ content, streaming }: { content: string; streaming?: boolean }) {
   // data-speech-content：标记「可朗读的回复正文」，供 extractSpeakText 只读此子树，
   // 从而跳过 thinking / 工具卡片 / 错误提示等同处一个容器下的其它块。
   return (
-    <div data-speech-content className="chat-text-body chat-font">
-      <MarkdownRenderer content={content} normalizeMath streaming={streaming} />
+    <div data-speech-content data-message-text className="chat-text-body chat-font">
+      <MarkdownRenderer content={content} normalizeMath streaming={streaming} onCitationClick={openCitationFromChat} />
     </div>
   );
 }

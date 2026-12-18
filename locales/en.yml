@@ -339,6 +339,9 @@ settings:
       hint: "What Enter does while the agent is working. Queue sends your message after the current task finishes; Steer adds it to the current task as soon as the current step finishes. Shift+Ctrl+Enter (Shift+⌘+Enter on Mac) does the other one."
       queue: "Queue"
       steer: "Steer"
+    citations:
+      label: "Cite page text"
+      hint: "When summarizing or quoting a web page, the AI adds numbered citations after its points. Click one to jump to and highlight the original text on the page."
     search:
       title: "Web search"
       hint: "Set the order in which search engines are tried; the first enabled engine is preferred. The AI may pick another engine first based on its best-for hint. When a search is blocked, returns nothing, or fails, Cebian tries the remaining enabled engines in order."
@@ -841,6 +844,8 @@ chat:
     nextBranch: "Next version"
     # Tooltip/aria-label for the fork button on a turn-closing assistant reply (issue #60).
     fork: "Fork"
+    # aria-label of a citation badge in an assistant reply (issue #109). $1 = the quoted page text, $2 = the page's host name
+    citation: "Jump to the cited text on $2: $1"
   contextUsage:
     # Accessible name / tooltip on the ring next to the composer. $1 = percent used.
     label: "Context used: $1%"
@@ -1195,6 +1200,8 @@ errors:
   extraModelsSaveFailed: "Couldn't save extra models. Please try again."
   compactionSettingsSaveFailed: "Could not save the compaction settings. Try again."
   followUpSettingSaveFailed: "Could not save the \"Sending while a task runs\" setting. Try again."
+  citationNotFound: "Couldn't find the cited text on this page. The page may have changed."
+  citationSettingSaveFailed: "Could not save the \"Cite page text\" setting. Try again."
   queuedMessageGone: "This message is no longer in the queue — it may have been sent or removed in another window."
   appearanceSaveFailed: "Could not save the appearance settings. Try again."
   languageSwitchFailed: "Could not switch the language. Try again."
