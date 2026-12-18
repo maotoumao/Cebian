@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   asString,
   isValidSessionId,
@@ -8,6 +8,7 @@ import {
   oneLine,
   truncate,
   omitUndefinedDeep,
+  downloadBytes,
 } from '@/lib/utils';
 
 describe('asString', () => {
@@ -159,5 +160,82 @@ describe('omitUndefinedDeep', () => {
     const out = omitUndefinedDeep(cyclic);
     expect(Object.hasOwn(out, 'drop')).toBe(false);
     expect(out.self).toBe(cyclic);
+  });
+});
+
+describe('downloadBytes', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function stubDownloadDom() {
+    const clicked: Array<{ href: string; download: string }> = [];
+    const anchor = {
+      href: '',
+      download: '',
+      click() {
+        clicked.push({ href: this.href, download: this.download });
+      },
+    };
+    vi.stubGlobal('document', {
+      createElement: () => anchor,
+      body: { appendChild: vi.fn(), removeChild: vi.fn() },
+    });
+    const blobs: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      blobs.push(blob as Blob);
+      return 'blob:test-url';
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    return { clicked, blobs };
+  }
+
+  it('Worker 可用时通过 Worker 构造 Blob 并透传切片偏移与长度，完成后终止 Worker', async () => {
+    const { clicked, blobs } = stubDownloadDom();
+    const terminated = vi.fn();
+    let capturedTransfer: Transferable[] | undefined;
+
+    class MockWorker {
+      onmessage: ((event: MessageEvent<{ blob?: Blob; error?: string }>) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      constructor(public url: string) {}
+      postMessage(data: { buffer: ArrayBuffer; byteOffset: number; byteLength: number; mimeType: string }, transfer: Transferable[]) {
+        capturedTransfer = transfer;
+        const slice = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        const blob = new Blob([slice], { type: data.mimeType });
+        this.onmessage?.({ data: { blob } } as MessageEvent<{ blob?: Blob; error?: string }>);
+      }
+      terminate() {
+        terminated();
+      }
+    }
+
+    vi.stubGlobal('Worker', MockWorker);
+    vi.stubGlobal('browser', { runtime: { getURL: (p: string) => `chrome-extension://id${p}` } });
+
+    const backing = new Uint8Array([0, 65, 66, 67, 0]);
+    const view = backing.subarray(1, 4); // "ABC"
+    await downloadBytes('sample.txt', view, 'application/octet-stream');
+
+    expect(terminated).toHaveBeenCalledTimes(1);
+    expect(capturedTransfer).toEqual([backing.buffer]);
+    expect(clicked).toEqual([{ href: 'blob:test-url', download: 'sample.txt' }]);
+    expect(blobs).toHaveLength(1);
+    expect(await blobs[0].text()).toBe('ABC');
+    expect(blobs[0].type).toBe('application/octet-stream');
+  });
+
+  it('Worker 不可用时回退到 Response.blob()', async () => {
+    const { clicked, blobs } = stubDownloadDom();
+    vi.stubGlobal('Worker', undefined);
+
+    const bytes = new TextEncoder().encode('hello');
+    await downloadBytes('fallback.bin', bytes, 'application/octet-stream');
+
+    expect(clicked).toEqual([{ href: 'blob:test-url', download: 'fallback.bin' }]);
+    expect(blobs).toHaveLength(1);
+    expect(await blobs[0].text()).toBe('hello');
+    expect(blobs[0].type).toBe('application/octet-stream');
   });
 });

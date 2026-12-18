@@ -77,6 +77,51 @@ export function downloadFile(name: string, content: string | Blob | ArrayBuffer,
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Download bytes without constructing a large Blob on the UI thread.
+ *  The worker receives the backing ArrayBuffer by transfer (detaching it),
+ *  constructs the Blob off the page thread, and returns the immutable Blob
+ *  without copying it back. A Response fallback keeps the helper usable when
+ *  workers or extension runtime URLs are unavailable. */
+export async function downloadBytes(name: string, content: Uint8Array, mimeType: string): Promise<void> {
+  let blob: Blob;
+  if (
+    typeof Worker === 'function'
+    && typeof browser !== 'undefined'
+    && typeof browser.runtime?.getURL === 'function'
+    && content.buffer instanceof ArrayBuffer
+  ) {
+    blob = await blobFromBytesWorker(content, mimeType);
+  } else {
+    blob = await new Response(content as unknown as BodyInit, { headers: { 'Content-Type': mimeType } }).blob();
+  }
+  downloadFile(name, blob, mimeType);
+}
+
+function blobFromBytesWorker(content: Uint8Array, mimeType: string): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(browser.runtime.getURL('/download-worker.js' as never));
+    const finish = () => worker.terminate();
+    worker.onmessage = (event: MessageEvent<{ blob?: Blob; error?: string }>) => {
+      finish();
+      if (event.data.blob) resolve(event.data.blob);
+      else reject(new Error(event.data.error ?? 'Failed to create download Blob'));
+    };
+    worker.onerror = (event) => {
+      finish();
+      reject(new Error(event.message || 'Download worker failed'));
+    };
+    worker.postMessage(
+      {
+        buffer: content.buffer,
+        byteOffset: content.byteOffset,
+        byteLength: content.byteLength,
+        mimeType,
+      },
+      [content.buffer],
+    );
+  });
+}
+
 /** Escape `&` and `<` (and `"` when `forAttribute: true`) for safe inclusion
  *  in XML. Use the default for element text content; pass `{forAttribute:true}`
  *  for attribute values.
