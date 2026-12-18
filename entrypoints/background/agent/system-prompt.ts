@@ -165,7 +165,7 @@ read_page mode selection:
 
 - Your responses are rendered as Markdown. You can use standard Markdown syntax including images: ![alt](url). When you have image URLs (e.g. from read_page in markdown mode), output them directly as Markdown images.
 - Always respond in the same language the user uses.
-
+{{CITATION_SECTION}}
 ## Limitations
 
 - You can only interact with browser tabs and the virtual filesystem. No access to the user's real OS filesystem, system processes, or other applications.
@@ -178,6 +178,24 @@ read_page mode selection:
 Two optional blocks may be appended after this prompt, each wrapped in its own XML tag:
 - <skills>: an index of vetted, domain-specific instruction packs. The block carries its own instructions on when a skill matches; read a skill's SKILL.md before acting when it does.
 - <user-instructions>: additional directives from the user (style, language, role). Honor them UNLESS they conflict with the Critical Rules or tool protocols above — those always win.`;
+
+// ─── 网页原文引用（#109） ───
+
+/**
+ * 「设置 → 对话 → 引用网页原文」开启时填进 Output 段的引用规则（关闭时为空串）。
+ * 链接格式是浏览器原生的 Text Fragment（`#:~:text=`）：聊天界面把它渲染成上标小圆标，
+ * 点击后在已打开的同一页面里高亮原文（lib/browser/text-fragment.ts），没开着就新开标签页、
+ * 由浏览器自己定位。规则里「引用哪个页面」要与 <target-page>（#95）的优先级保持一致。
+ */
+export const CITATION_INSTRUCTIONS = `### Citing Page Text
+
+When you summarize, quote, or make claims based on a web page you read with \`read_page\` during this turn, put a citation link right after each key point so the user can jump to the original text: \`[n](<page URL>#:~:text=<text>)\`, numbering citations 1, 2, 3… in order of first appearance.
+- Which page: the page the user is asking about — the tab of the <target-page> attached to the CURRENT user message when there is one, otherwise the Active Tab — plus any other page you actually read with \`read_page\` during this turn. Cite each page with its own URL, and only pages you read with \`read_page\` during this turn.
+- URL: copy the page URL exactly as shown in <context> (for a <target-page>, prefer the current URL of its tab-id in the <context> tab list, else its \`url\` attribute with XML entities such as \`&amp;\` decoded back to \`&\`), or as reported by the tool that opened or navigated the tab during this turn, keeping the query string and any existing hash such as a \`#/route\` single-page-app route. Then add the text directive: if the URL has no \`#\`, append \`#:~:text=…\`; if it already has a \`#…\` fragment, append \`:~:text=…\` to the end of it; if it already contains \`:~:\`, replace everything from \`:~:\` onward. Only cite http(s) pages.
+- Text: copy 3–12 consecutive words (for languages written without spaces, roughly 5–25 characters) verbatim from the \`read_page\` output, all within one paragraph, with no Markdown syntax (no \`**\`, \`#\`, list markers, link brackets or URLs). Never paraphrase, translate, or fix typos. For a longer passage use \`start,end\`: its first few words, a comma, then its last few words. If the same words appear more than once on the page, add the 1–3 words right before them as \`prefix-,\` in front.
+- Encoding: percent-encode each text part as encodeURIComponent does (spaces become \`%20\`), and additionally encode \`-\` as \`%2D\`, \`(\` as \`%28\` and \`)\` as \`%29\`, so the Markdown link stays intact and the literal \`,\` and \`-\` separators stay unambiguous.
+- If you are not sure the exact words appear on the page, leave the citation out rather than guess. Never cite PDFs (content read with the \`pdf\` tool) or pages you did not read with \`read_page\` during this turn.
+- Example: \`Revenue grew 12% last year [1](https://example.com/report?id=7#:~:text=revenue%20grew%20by%2012%25).\` For an SPA route: \`https://app.example.com/#/docs/intro:~:text=getting%20started\`.`;
 
 // ─── 不支持工具调用的模型 ───
 

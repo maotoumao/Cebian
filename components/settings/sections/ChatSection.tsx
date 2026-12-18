@@ -15,6 +15,7 @@ import {
   autoTitleSettings,
   followUpDelivery,
   type FollowUpDelivery,
+  pageCitations,
   compactionModel,
   compactionSettings,
   providerCredentials,
@@ -250,12 +251,42 @@ function FollowUpDeliveryPanel() {
   );
 }
 
+/** 「引用网页原文」开关（#109）：开启时模型总结网页会附上可点击定位的原文引用。 */
+function PageCitationsPanel() {
+  // undefined = 还没读出来，期间禁用、不让操作
+  const [enabled] = useStorageItem(pageCitations, undefined);
+  // 直接写 storage、由 watch 推回界面（同 SearchEnginesPanel）：写失败时开关不会停在假状态
+  const write = (next: boolean) => {
+    void pageCitations.setValue(next).catch((err) => {
+      console.warn('[chat] update page citations failed:', err);
+      toast.error(t('errors.citationSettingSaveFailed'));
+    });
+  };
+
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <div className="min-w-0 space-y-1">
+        <Label htmlFor="page-citations" className="text-sm">{t('settings.chat.citations.label')}</Label>
+        <p className="text-xs text-muted-foreground">{t('settings.chat.citations.hint')}</p>
+      </div>
+      <Switch
+        id="page-citations"
+        checked={enabled ?? true}
+        disabled={enabled === undefined}
+        onCheckedChange={write}
+        className="shrink-0"
+      />
+    </div>
+  );
+}
+
 /**
- * 「对话」主面板：每次对话怎么运作。五块内容都只影响对话本身，故合为一节：
+ * 「对话」主面板：每次对话怎么运作。六块内容都只影响对话本身，故合为一节：
  * - 自定义指引：追加到系统提示词末尾的用户规则。
  * - 上下文压缩：总开关 + 触发阈值 + 压缩专用模型，见 `CompactionPanel`。
  * - 自动标题：首轮结束后用一次短补全替换默认标题（可关；model null = 跟随对话主模型）。
  * - 任务运行中发送消息：Enter 默认排队还是插话，见 `FollowUpDeliveryPanel`。
+ * - 引用网页原文：总结网页时附上可定位的原文引用，见 `PageCitationsPanel`。
  * - 联网搜索：`web_search` 工具用哪些引擎、按什么顺序回退。
  */
 function ChatPanel({ onEditEngine }: { onEditEngine: (id: string) => void }) {
@@ -331,6 +362,8 @@ function ChatPanel({ onEditEngine }: { onEditEngine: (id: string) => void }) {
       </div>
 
       <FollowUpDeliveryPanel />
+
+      <PageCitationsPanel />
 
       <SearchEnginesPanel onEditEngine={onEditEngine} />
     </div>

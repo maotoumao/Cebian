@@ -334,6 +334,9 @@ settings:
       hint: "智能体工作时按 Enter 的效果。排队：等当前任务跑完再发出；插话：当前这一步结束后插入当前任务。Shift+Ctrl+Enter（Mac 上为 Shift+⌘+Enter）执行另一种。"
       queue: "排队"
       steer: "插话"
+    citations:
+      label: "引用网页原文"
+      hint: "总结或引用网页时，AI 会在观点后附上带编号的引用。点击即可跳到网页上的对应原文并高亮。"
     search:
       title: "联网搜索"
       hint: "设置搜索引擎的尝试顺序，第一个启用的引擎为首选。AI 可根据适用场景优先选择其他引擎；搜索被拦截、没有结果或执行失败时，Cebian 会按顺序尝试其余已启用的引擎。"
@@ -832,6 +835,8 @@ chat:
     nextBranch: "下一个版本"
     # 收尾 assistant 回复上分叉按钮的 tooltip / aria-label（issue #60）
     fork: "分叉"
+    # 助手回复里引用小圆标的 aria-label（issue #109）。$1 = 引用的网页原文，$2 = 网页的域名
+    citation: "跳转到 $2 上的引用原文：$1"
   contextUsage:
     # 输入框旁进度环的无障碍名称 / 悬停提示。$1 = 已用百分比
     label: "上下文已用 $1%"
@@ -1181,6 +1186,8 @@ errors:
   extraModelsSaveFailed: "额外模型保存失败，请重试。"
   compactionSettingsSaveFailed: "保存上下文压缩设置失败，请重试。"
   followUpSettingSaveFailed: "保存任务运行中发送消息的设置失败，请重试。"
+  citationNotFound: "在该网页上找不到引用的原文，网页内容可能已变化。"
+  citationSettingSaveFailed: "保存「引用网页原文」设置失败，请重试。"
   queuedMessageGone: "这条消息已不在队列中，可能已发出或在其他窗口被删除。"
   appearanceSaveFailed: "保存外观设置失败，请重试。"
   languageSwitchFailed: "切换语言失败，请重试。"

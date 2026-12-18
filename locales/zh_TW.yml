@@ -334,6 +334,9 @@ settings:
       hint: "智慧型代理工作時按 Enter 的效果。排隊：等目前任務完成再傳出；插話：目前這一步結束後插入目前任務。Shift+Ctrl+Enter（Mac 上為 Shift+⌘+Enter）執行另一種。"
       queue: "排隊"
       steer: "插話"
+    citations:
+      label: "引用網頁原文"
+      hint: "總結或引用網頁時，AI 會在論點後附上帶編號的引用。點一下即可跳到網頁上的對應原文並醒目標示。"
     search:
       title: "網路搜尋"
       hint: "設定搜尋引擎的嘗試順序，第一個啟用的引擎為首選。AI 可依適用情境優先選擇其他引擎；搜尋遭到攔截、沒有結果或執行失敗時，Cebian 會依序嘗試其餘已啟用的引擎。"
@@ -832,6 +835,8 @@ chat:
     nextBranch: "下一個版本"
     # 收尾 assistant 回覆上分叉按鈕的 tooltip / aria-label（issue #60）
     fork: "分叉"
+    # 助理回覆裡引用小圓標的 aria-label（issue #109）。$1 = 引用的網頁原文，$2 = 網頁的網域名稱
+    citation: "跳至 $2 上的引用原文：$1"
   contextUsage:
     # 輸入框旁進度環的無障礙名稱 / 停留提示。$1 = 已用百分比
     label: "上下文已用 $1%"
@@ -1180,6 +1185,8 @@ errors:
   extraModelsSaveFailed: "額外模型儲存失敗，請再試一次。"
   compactionSettingsSaveFailed: "儲存上下文壓縮設定失敗，請重試。"
   followUpSettingSaveFailed: "儲存任務執行中傳送訊息的設定失敗，請重試。"
+  citationNotFound: "在這個網頁上找不到引用的原文，網頁內容可能已變更。"
+  citationSettingSaveFailed: "儲存「引用網頁原文」設定失敗，請重試。"
   queuedMessageGone: "這則訊息已不在佇列中，可能已傳出或在其他視窗被刪除。"
   appearanceSaveFailed: "儲存外觀設定失敗，請重試。"
   languageSwitchFailed: "切換語言失敗，請重試。"

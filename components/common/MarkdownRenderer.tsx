@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, useContext, useEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
@@ -6,12 +6,14 @@ import rehypeHighlight from 'rehype-highlight';
 import type { Components, Options as MarkdownOptions } from 'react-markdown';
 import { showDialog } from '@/lib/ui/dialog';
 import { CopyButton } from './CopyButton';
+import { CitationContext, CitationLink } from './CitationLink';
 import { t } from '@/lib/i18n';
 import { CEBIAN_SKILLS_DIR, CEBIAN_PROMPTS_DIR } from '@/lib/persistence/vfs-paths';
 import { encodeRelPath, vfs } from '@/lib/persistence/vfs';
 import { isImageMime, mimeFromPath } from '@/lib/content/mime';
 import { formatBytes } from '@/lib/utils';
 import { extensionSettingsUrl } from '@/lib/browser/file-access';
+import { parseTextFragment } from '@/lib/browser/text-fragment';
 import { normalizeMathDelimiters } from '@/lib/content/math-delimiters';
 import { splitMarkdownBlocks } from '@/lib/content/markdown-blocks';
 
@@ -506,37 +508,52 @@ function useMathPlugins(content: string): MathPlugins | null {
   return wantsMath ? plugins : null;
 }
 
+/**
+ * 链接渲染。聊天消息场景（提供了 CitationContext）下，`#:~:text=` 网页原文引用（#109）渲染成
+ * 上标小圆标；其余链接在新标签页打开。
+ */
+function MarkdownLink({ href, children, ...props }: ComponentProps<'a'> & { node?: unknown }) {
+  const onCitationClick = useContext(CitationContext);
+  const citation = onCitationClick && href?.includes(':~:') ? parseTextFragment(href) : null;
+  if (onCitationClick && href && citation) {
+    return (
+      <CitationLink href={href} link={citation} onOpen={onCitationClick}>
+        {children}
+      </CitationLink>
+    );
+  }
+  const resolved = resolveVfsHref(href);
+  // chrome:// 无法从页面内容点击导航。仅白名单本扩展详情页这一个精确地址
+  // （「允许访问文件网址」开关所在页，LLM 引导用户开启时会给出该链接），
+  // 拦截点击改经 chrome.tabs.create 打开；不放开任意 chrome:// 地址
+  const isOwnSettingsPage = resolved === extensionSettingsUrl();
+  return (
+    <a
+      href={resolved}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="text-info underline underline-offset-2 hover:text-info/80"
+      {...props}
+      onClick={isOwnSettingsPage
+        ? e => {
+            e.preventDefault();
+            void chrome.tabs.create({ url: resolved, active: true });
+          }
+        : props.onClick}
+    >
+      {children}
+    </a>
+  );
+}
+
 const components: Components = {
   // Images — click to preview
   img: ({ src, alt, ...props }) => (
     <VfsImage src={src} alt={alt} {...props} />
   ),
 
-  // External links open in new tab
-  a: ({ href, children, ...props }) => {
-    const resolved = resolveVfsHref(href);
-    // chrome:// 无法从页面内容点击导航。仅白名单本扩展详情页这一个精确地址
-    // （「允许访问文件网址」开关所在页，LLM 引导用户开启时会给出该链接），
-    // 拦截点击改经 chrome.tabs.create 打开；不放开任意 chrome:// 地址
-    const isOwnSettingsPage = resolved === extensionSettingsUrl();
-    return (
-      <a
-        href={resolved}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="text-info underline underline-offset-2 hover:text-info/80"
-        {...props}
-        onClick={isOwnSettingsPage
-          ? e => {
-              e.preventDefault();
-              void chrome.tabs.create({ url: resolved, active: true });
-            }
-          : props.onClick}
-      >
-        {children}
-      </a>
-    );
-  },
+  // External links open in new tab; chat citations render as badges
+  a: MarkdownLink,
 
   // Horizontal rule with proper spacing
   hr: (props) => (
@@ -702,6 +719,10 @@ interface MarkdownRendererProps {
    *     源码，流结束后切回整篇渲染即恢复）；
    *  2. 归一化时启用末尾未闭合 $$ 的防闪烁保护。 */
   streaming?: boolean;
+  /** 网页原文引用（#109）的点击处理。提供时（聊天消息）`#:~:text=` 链接渲染成上标小圆标、
+   *  普通左键点击交给它；不提供时（VFS 预览等）这类链接与其它外链一样渲染和打开。
+   *  传稳定的函数引用，避免每次渲染都换 context 值。 */
+  onCitationClick?: (url: string) => void;
 }
 
 export const MarkdownRenderer = memo(function MarkdownRenderer({
@@ -709,21 +730,24 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   className,
   normalizeMath = false,
   streaming = false,
+  onCitationClick,
 }: MarkdownRendererProps) {
   const content = normalizeMath
     ? normalizeMathDelimiters(rawContent, { streaming })
     : rawContent;
   const math = useMathPlugins(content);
   return (
-    <div className={`max-w-none wrap-break-word ${className ?? ''}`}>
-      {streaming ? (
-        splitMarkdownBlocks(content).map((block, idx) => (
-          // 前缀稳定（块边界不随追加移动），index 作 key 安全
-          <MarkdownDoc key={idx} content={block} math={math} />
-        ))
-      ) : (
-        <MarkdownDoc content={content} math={math} />
-      )}
-    </div>
+    <CitationContext.Provider value={onCitationClick ?? null}>
+      <div className={`max-w-none wrap-break-word ${className ?? ''}`}>
+        {streaming ? (
+          splitMarkdownBlocks(content).map((block, idx) => (
+            // 前缀稳定（块边界不随追加移动），index 作 key 安全
+            <MarkdownDoc key={idx} content={block} math={math} />
+          ))
+        ) : (
+          <MarkdownDoc content={content} math={math} />
+        )}
+      </div>
+    </CitationContext.Provider>
   );
 });

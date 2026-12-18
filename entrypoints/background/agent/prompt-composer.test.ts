@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { buildSkillsBlock } from '@/lib/ai-config/scanner';
-import { memorySettings, userInstructions } from '@/lib/persistence/storage';
+import { memorySettings, pageCitations, userInstructions } from '@/lib/persistence/storage';
 import { composeSystemPrompt, composeUserMessage } from './prompt-composer';
 
 // skills 索引扫描要读 VFS（IndexedDB），与本文件要验的「拼接 + 占位符替换」无关，
@@ -74,6 +74,30 @@ describe('composeSystemPrompt', () => {
 
   it('skills 与用户指令都为空 → 段间不出现三连以上换行', async () => {
     const prompt = await composeSystemPrompt('s', false);
+    expect(prompt).not.toMatch(/\n{3,}/);
+  });
+
+  it('引用网页原文默认开启 → Output 段带引用规则，且位于 Limitations 之前', async () => {
+    const prompt = await composeSystemPrompt('s', false);
+    expect(prompt).toContain('### Citing Page Text');
+    expect(prompt).toContain('#:~:text=');
+    expect(prompt.indexOf('### Citing Page Text')).toBeGreaterThan(prompt.indexOf('## Output & Communication'));
+    expect(prompt.indexOf('### Citing Page Text')).toBeLessThan(prompt.indexOf('## Limitations'));
+  });
+
+  it('引用网页原文关闭 → 不注入引用规则，也不留多余空行', async () => {
+    await pageCitations.setValue(false);
+    const prompt = await composeSystemPrompt('s', false);
+    expect(prompt).not.toContain('### Citing Page Text');
+    expect(prompt).not.toContain(':~:text=');
+    expect(prompt).not.toMatch(/\n{3,}/);
+    expect(prompt).toContain('- Always respond in the same language the user uses.\n\n## Limitations');
+  });
+
+  it.each([true, false])('引用开关任意取值都不残留 {{占位符}}（citations=%s）', async (enabled) => {
+    await pageCitations.setValue(enabled);
+    const prompt = await composeSystemPrompt('s', true);
+    expect(prompt).not.toMatch(/\{\{\w+\}\}/);
     expect(prompt).not.toMatch(/\n{3,}/);
   });
 });
