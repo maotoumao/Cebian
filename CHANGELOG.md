@@ -72,6 +72,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - 技能脚本的 `unlink` 只删除文件：传入文件夹（包括 `unlink('.')` 这样指向自己根目录的路径）会直接报错，不再连同整个文件夹一起删掉；也不能再把文件当成文件夹往里写（先写文件 `state` 再写 `state/x` 会报错），这类文件之前既进不了备份，删除 `state` 时还会被一并删掉
 - 恢复备份时，如果备份文件残缺（文件数与备份里记录的不符），会直接提示备份已损坏、不做任何改动，不再在「替换」模式下先清空本地的技能、提示词等数据
 - 恢复备份后，侧边栏里正开着的对话如果被备份覆盖，会立即换成恢复后的内容；恢复会先停止相关对话正在进行的回复，并暂停其排队消息，恢复期间发出的消息会显示「正在等待备份恢复完成」，等整个恢复完成后再发送，等待时点停止即可取消；历史记录面板开着时也会自动刷新列表，不再显示恢复前的内容
+- 在 VFS 文件浏览器里下载包含大量文件的文件夹时，页面不再在打包期间卡住无响应：压缩改在后台线程进行 ([#108](https://github.com/maotoumao/Cebian/issues/108))
 
 - When a web page Cebian is operating on gets stuck on a dialog (such as "Leave site?" or a confirm box) or the tab is asleep, the chat no longer spins forever: the step fails after a timeout with a hint to dismiss the dialog, the stop button ends it right away, and new messages — including sending while recording — no longer hang before sending ([#90](https://github.com/maotoumao/Cebian/issues/90))
 - Fixed Groq rejecting tool calls with a 400 `missing properties` error when the model left out an optional argument
@@ -81,6 +82,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `unlink` in skill scripts now only deletes files: passing a folder (including a path to the script's own root such as `unlink('.')`) fails with an error instead of deleting the whole folder. Scripts also can no longer write into a file as if it were a folder (writing `state/x` after the file `state` fails); such files used to be left out of backups and were deleted along with `state`
 - Restoring an incomplete backup (its file count does not match what the backup records) now reports the backup as corrupted and changes nothing, instead of clearing local skills, prompts and other data first in "Replace" mode
 - After restoring a backup, a chat open in the side panel that the backup overwrote switches to the restored content right away. The restore first stops any reply in progress in the affected chats and pauses their queued messages, and a message sent during the restore shows "Waiting for the backup restore to finish" and goes out once the whole restore finishes; press Stop while it waits to cancel it. The history panel also refreshes its list automatically even while it is open, instead of showing what was there before the restore
+- Downloading a folder with many files from the VFS file browser no longer freezes the page while it is being zipped: compression now runs on a background thread ([#108](https://github.com/maotoumao/Cebian/issues/108))
 
 ## 1.8.4 - 2026-11-30
 
